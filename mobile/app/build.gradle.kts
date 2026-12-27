@@ -26,8 +26,8 @@ android {
         applicationId = "com.muse4ai.mobiletest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.10-fix"
+        versionCode = 21
+        versionName = "1.11-file"
     }
 
     signingConfigs {

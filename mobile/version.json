@@ -1,6 +1,6 @@
 {
-  "versionCode": 20,
-  "versionName": "1.10-fix",
+  "versionCode": 21,
+  "versionName": "1.11-file",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Buttons never freeze: Identity/Soul/Memory/Skills fetch in the background, cached text shows instantly then refreshes behind, short timeout with exact reason. Also: Stop instant, background work with progress strip, fast worker replies, Muse page in real colours, Boss talks like MH11, approval/login check and Muse page open while work runs. Sign-ins, employees, keys and chats stay."
+  "note": "Every file type sends now: zip, image, video, audio, pdf, doc, txt, all up to 10 MB. Big files upload in pieces with progress. Boss reads image/pdf/audio/video/text himself; zip and doc go as the real file to workers and Manager, and Boss says so plainly instead of failing silently. Sign-ins, employees, keys and chats stay."
 }
