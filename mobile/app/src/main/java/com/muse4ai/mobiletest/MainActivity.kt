@@ -273,6 +273,9 @@ class MainActivity : Activity() {
     // Boss (Gemini) state
     private lateinit var bossCardTitle: TextView
     private lateinit var bossCardSub: TextView
+    private lateinit var bossPillStatus: TextView
+    private lateinit var bossPillModel: TextView
+    private lateinit var bossPillKeys: TextView
     private lateinit var bossContainer: LinearLayout
     private lateinit var bossMessages: LinearLayout
     private lateinit var bossScroll: ScrollView
@@ -299,7 +302,7 @@ class MainActivity : Activity() {
     private var bossFileB64 = ""
     private val bossChat = mutableListOf<Pair<String, String>>()
     private val themeButtons = LinkedHashMap<String, Button>()
-    private var currentTheme = "4"
+    private var currentTheme = "light"
     // Connect cache: employee ka gateway page zinda rakho, har order
     // par naya page + naya handshake mat karo. Max 3, donena band.
     private val gatewayCache = LinkedHashMap<String, WebView>()
@@ -394,43 +397,38 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    // Theme rang. Default design 4 Safed Clean; Settings se badlo.
-    private var colBg = Color.rgb(246, 247, 249)
+    // Pehle wala Minimal Saada look: halka background, safed card,
+    // hara accent. Theme matlab sirf Light / Dark.
+    private var colBg = Color.rgb(244, 247, 245)
     private var colCard = Color.WHITE
-    private var colBorder = Color.rgb(227, 230, 234)
-    private var colInk = Color.rgb(23, 32, 42)
-    private var colMuted = Color.rgb(102, 112, 122)
-    private var colAccent = Color.rgb(37, 99, 235)
-    private var colAccent2 = Color.rgb(37, 99, 235)
-    private var colAccentSoft = Color.rgb(232, 239, 253)
+    private var colBorder = Color.rgb(220, 229, 224)
+    private var colInk = Color.rgb(28, 43, 38)
+    private var colMuted = Color.rgb(95, 114, 104)
+    private var colAccent = Color.rgb(47, 125, 107)
+    private var colAccent2 = Color.rgb(47, 125, 107)
+    private var colAccentSoft = Color.rgb(227, 239, 233)
     private var colDanger = Color.rgb(176, 64, 54)
     private var themeIsLight = true
     private var themeGradient = false
 
     private fun applyTheme() {
-        currentTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getString(KEY_THEME, "4") ?: "4"
+        val saved = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(KEY_THEME, "light") ?: "light"
+        // Purane rang wale theme hata diye: sirf Light / Dark.
+        currentTheme = if (saved == "dark") "dark" else "light"
         // bg, card, border, ink, muted, accent, accent2, soft, light?
-        val p = when (currentTheme) {
-            "1" -> listOf(0x0E1116, 0x171C24, 0x2A323E, 0xF2F5F9, 0x9AA6B2,
-                0x0891B2, 0x0891B2, 0x12303A, 0)
-            "3" -> listOf(0x171208, 0x241A0D, 0x4A3818, 0xF7EBD0, 0xC9B48A,
-                0xB8860B, 0xB8860B, 0x33270F, 0)
-            "5" -> listOf(0xF3EFFF, 0xFFFFFF, 0xDDD3FF, 0x241B3A, 0x6B6486,
-                0x7C3AED, 0xDB2777, 0xEDE9FE, 1)
-            "9" -> listOf(0x160B24, 0x221236, 0x3D2560, 0xF3EAFF, 0xB9A6D6,
-                0x9333EA, 0x9333EA, 0x2E1B47, 0)
-            "10" -> listOf(0x06121F, 0x0B1E30, 0x164E63, 0xE0F2FE, 0x8FB8CC,
-                0x0284C7, 0x06B6D4, 0x0C2D3F, 0)
-            else -> listOf(0xF6F7F9, 0xFFFFFF, 0xE3E6EA, 0x17202A, 0x66707A,
-                0x2563EB, 0x2563EB, 0xE8EFFD, 1)
-        }
+        val p = if (currentTheme == "dark")
+            listOf(0x101613, 0x1A211E, 0x2C3833, 0xF2F5F3, 0xA7B8AF,
+                0x35A07F, 0x35A07F, 0x1E332B, 0)
+        else
+            listOf(0xF4F7F5, 0xFFFFFF, 0xDCE5E0, 0x1C2B26, 0x5F7268,
+                0x2F7D6B, 0x2F7D6B, 0xE3EFE9, 1)
         fun c(v: Int) = Color.rgb(v shr 16 and 255, v shr 8 and 255, v and 255)
         colBg = c(p[0]); colCard = c(p[1]); colBorder = c(p[2])
         colInk = c(p[3]); colMuted = c(p[4]); colAccent = c(p[5])
         colAccent2 = c(p[6]); colAccentSoft = c(p[7])
         themeIsLight = p[8] == 1
-        themeGradient = currentTheme == "5"
+        themeGradient = false
     }
 
     private fun setTheme(id: String) {
@@ -862,10 +860,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(2))
         }
-        header.addView(label("Muse Team", 26f, colInk).apply {
+        header.addView(label("Muse Team", 27f, colInk).apply {
             setTypeface(typeface, Typeface.BOLD)
         })
-        statusView = label("")
+        header.addView(label(
+            "Give work to the Boss. Workers will do it.", 14f, colMuted).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(2), 0, dp(4))
+        })
+        statusView = label("", 13f)
         header.addView(statusView)
         mainRoot.addView(header)
 
@@ -875,54 +878,114 @@ class MainActivity : Activity() {
 
         // ---- TEAM tab: upar BOSS card, neeche workers ----
         val (teamScroll, teamRoot) = tabPage()
-        teamRoot.addView(sectionTitle("Team"))
+        // BOSS card artifact jaisa: gehra hara gradient, sunehra crown
+        // badge, pills, safed Chat with Boss button, neeche hint.
         val bossCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = cardBackground(colAccentSoft, colAccent, 2)
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(15, 77, 61), Color.rgb(31, 122, 99))).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(26).toFloat()
+            }
             isClickable = true
             isFocusable = true
             setOnClickListener { openBossChat() }
         }
+        val bossTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val crownView = ImageView(this).apply {
-            setImageDrawable(icon(R.drawable.ic_crown, Color.WHITE, 30))
-            setPadding(dp(13), dp(13), dp(13), dp(13))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(colAccent)
+            setImageDrawable(icon(R.drawable.ic_crown,
+                Color.rgb(122, 82, 0), 34))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(246, 201, 69),
+                    Color.rgb(217, 154, 6))).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
         }
-        bossCard.addView(crownView)
+        bossTop.addView(crownView)
         val bossTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, 0, 0)
+            setPadding(dp(14), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        bossCardTitle = label("BOSS", 22f, colInk).apply {
+        bossCardTitle = label("BOSS", 30f, Color.WHITE).apply {
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, 0, 0, dp(2))
         }
         bossTexts.addView(bossCardTitle)
-        bossCardSub = label("Gemini Boss", 15f, colMuted).apply {
+        bossCardSub = label("Gemini AI Boss \u00b7 gives work to workers",
+            13.5f, Color.rgb(207, 232, 222)).apply {
+            setTypeface(typeface, Typeface.BOLD)
             setPadding(0, 0, 0, 0)
         }
         bossTexts.addView(bossCardSub)
-        bossCard.addView(bossTexts)
-        val bossChevron = ImageView(this).apply {
-            setImageDrawable(icon(R.drawable.ic_chevron_right, colAccent, 24))
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        bossTop.addView(bossTexts)
+        bossCard.addView(bossTop)
+        fun bossPill(text: String): TextView = label(text, 12.5f,
+            Color.WHITE).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(41, 255, 255, 255))
+                setStroke(dp(1), Color.argb(64, 255, 255, 255))
+            }
         }
-        bossCard.addView(bossChevron)
+        val bossPills = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(16), 0, 0)
+        }
+        bossPillStatus = bossPill("Ready")
+        bossPillModel = bossPill("Best model \u00b7 Auto switch")
+        bossPillKeys = bossPill("0 keys ready")
+        for ((i, pill) in listOf(bossPillStatus, bossPillModel,
+            bossPillKeys).withIndex()) {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (i > 0) lp.leftMargin = dp(8)
+            bossPills.addView(pill, lp)
+        }
+        bossCard.addView(bossPills)
+        val bossCta = label("Chat with Boss", 16f,
+            Color.rgb(18, 59, 48)).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.WHITE)
+            }
+            setCompoundDrawables(icon(R.drawable.ic_chat,
+                Color.rgb(18, 59, 48), 20), null, null, null)
+            compoundDrawablePadding = dp(9)
+        }
+        bossCard.addView(bossCta, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
+        bossCard.addView(label(
+            "Tell the work, attach a file \u2014 Boss makes the plan",
+            12.5f, Color.rgb(207, 232, 222)).apply {
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(10), 0, 0)
+        })
         val bossLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         bossLp.topMargin = dp(6)
         bossLp.bottomMargin = dp(6)
         teamRoot.addView(bossCard, bossLp)
-        teamRoot.addView(label("Tap BOSS to chat and give work. " +
-            "The Boss assigns work to your workers below."))
         setupGuideContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBackground(colAccentSoft, colBorder)
@@ -940,6 +1003,14 @@ class MainActivity : Activity() {
         addWorkerBox.addView(nameInput)
         addWorkerBox.addView(row(button("Add worker", primary = true,
             iconRes = R.drawable.ic_add) { addEmployee() }))
+        teamRoot.addView(label(
+            "Boss plans and gives the work. Workers only do the work. " +
+                "You talk only to the Boss.", 13.5f, colMuted).apply {
+            background = cardBackground(colAccentSoft, colBorder)
+            setPadding(dp(15), dp(13), dp(15), dp(13))
+            setLineSpacing(0f, 1.4f)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
         tabContent.addView(teamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["team"] = teamScroll
@@ -947,13 +1018,11 @@ class MainActivity : Activity() {
         // ---- WORK tab: sirf task list, order Boss chat se ----
         val (kaamScroll, kaamRoot) = tabPage()
         kaamRoot.addView(sectionTitle("Work"))
-        kaamRoot.addView(label("All your work in one list. " +
-            "To give new work, chat with the BOSS in the Team tab."))
-        val bossWorkButton = button("Chat with BOSS", primary = true,
-            iconRes = R.drawable.ic_crown) { openBossChat() }
-        bossWorkButton.textSize = 17f
-        bossWorkButton.minHeight = dp(58)
-        kaamRoot.addView(row(bossWorkButton))
+        kaamRoot.addView(label("Only your task list. Nothing else here.",
+            14f, colMuted).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
 
         // Order hissa: setup guide (setup adhoora ho to) + bada dabba
         // + ek bada main button. Baaki sab chhota/band hisse me.
@@ -1116,6 +1185,22 @@ class MainActivity : Activity() {
         librarySection.visibility = View.VISIBLE
         historyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         kaamRoot.addView(historyContainer)
+        val bossWorkButton = button("New work? Talk to BOSS", primary = true,
+            iconRes = R.drawable.ic_crown) { openBossChat() }
+        bossWorkButton.textSize = 15.5f
+        bossWorkButton.minHeight = dp(58)
+        bossWorkButton.background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.rgb(15, 77, 61), Color.rgb(31, 122, 99))).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(20).toFloat()
+        }
+        kaamRoot.addView(row(bossWorkButton))
+        kaamRoot.addView(label("Ordering happens only in Boss chat",
+            13f, colMuted).apply {
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+        })
 
         tabContent.addView(kaamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1125,8 +1210,12 @@ class MainActivity : Activity() {
         val (approvalScroll, approvalRoot) = tabPage()
         approvalRoot.addView(sectionTitle("Approval"))
         approvalRoot.addView(label(
-            "Work waiting for Allow will show here. You always tap Allow " +
-                "yourself on the employee's Muse page."))
+            "Workers waiting for your Allow will show here. " +
+                "You tap Allow yourself on the worker's Muse page.",
+            14f, colMuted).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
         val approvalButton = button("Check approvals", primary = true) {
             queueApprovalCheck()
         }
@@ -1142,12 +1231,17 @@ class MainActivity : Activity() {
         // ---- SETTINGS tab: API Keys, Theme, Update, Guide ----
         val (settingsScroll, settingsRoot) = tabPage()
         settingsRoot.addView(sectionTitle("Settings"))
+        settingsRoot.addView(label("Boss keys, theme and app options.",
+            14f, colMuted).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
         val apiKeysButton = button("API Keys", track = false, primary = true,
             iconRes = R.drawable.ic_key) { openApiKeys() }
         apiKeysButton.textSize = 18f
         apiKeysButton.minHeight = dp(62)
         settingsRoot.addView(row(apiKeysButton))
-        apiKeysSummary = label("Gemini · 0 of 10 ready")
+        apiKeysSummary = label("Gemini · 0 of 10 ready · tap to open")
         settingsRoot.addView(apiKeysSummary)
         settingsRoot.addView(label("Version: " + appVersionName() +
             " — the app will tell you when a new version comes."))
@@ -1157,18 +1251,13 @@ class MainActivity : Activity() {
             }
         ))
         settingsRoot.addView(sectionTitle("Theme"))
-        settingsRoot.addView(label("Pick the app look. It changes at once.").apply {
+        settingsRoot.addView(label("Light or Dark. It changes at once.").apply {
             setCompoundDrawables(icon(R.drawable.ic_theme, colAccent, 18),
                 null, null, null)
             compoundDrawablePadding = dp(8)
         })
         settingsRoot.addView(segmented(
-            listOf("4" to "4 Clean White", "1" to "1 Black Glass",
-                "3" to "3 Royal Gold"),
-            themeButtons, { currentTheme }) { setTheme(it) })
-        settingsRoot.addView(segmented(
-            listOf("5" to "5 Gradient", "9" to "9 Royal Purple",
-                "10" to "10 Future Holo"),
+            listOf("light" to "Light", "dark" to "Dark"),
             themeButtons, { currentTheme }) { setTheme(it) })
         val guide = collapsible(settingsRoot, "Guide — how to use the app")
         guide.addView(label(GUIDE_TEXT, 15f, colInk))
@@ -2328,79 +2417,22 @@ class MainActivity : Activity() {
     private fun bossPrefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
 
     private fun refreshBossCard() {
-        if (!::bossCardSub.isInitialized) return
+        if (!::bossPillStatus.isInitialized) return
         val ready = geminiReadyCount()
         val model = bossPrefs().getString(KEY_GEMINI_MODEL, "") ?: ""
-        bossCardSub.text = "Gemini Boss  •  " +
-            (when {
-                ready > 0 -> "Ready"
-                geminiAddedCount() > 0 -> "Limit finished / check key"
-                else -> "No key"
-            }) +
-            "  •  " + (if (model.isEmpty()) GEMINI_MODELS[0] else model) +
-            "\n" + ready + " of 10 keys ready — tap to chat"
+        bossPillStatus.text = when {
+            ready > 0 -> "Ready"
+            geminiAddedCount() > 0 -> "Limit finished"
+            else -> "No key"
+        }
+        bossPillModel.text = if (model.isEmpty())
+            "Best model \u00b7 Auto switch" else model
+        bossPillKeys.text = ready.toString() +
+            if (ready == 1) " key ready" else " keys ready"
         if (::apiKeysSummary.isInitialized) {
-            apiKeysSummary.text = "Gemini · " + ready + " of 10 ready"
+            apiKeysSummary.text = "Gemini \u00b7 " + ready +
+                " of 10 ready \u00b7 tap to open"
         }
-    }
-
-    // Key phone keystore se bandh kar rakho. Asli key kabhi log,
-    // backup ya screen par poori nahi dikhti.
-    private fun geminiSecretKey(): javax.crypto.SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry)
-            ?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(KeyGenParameterSpec.Builder(
-            KEYSTORE_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .build())
-        return gen.generateKey()
-    }
-
-    private fun encryptGeminiKey(plain: String): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, geminiSecretKey())
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return "v1:" + Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
-            ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
-    }
-
-    private fun decryptGeminiKey(stored: String): String = try {
-        val parts = stored.split(":")
-        if (parts.size != 3 || parts[0] != "v1") ""
-        else {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, geminiSecretKey(),
-                GCMParameterSpec(128, Base64.decode(parts[1], Base64.NO_WRAP)))
-            String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)),
-                Charsets.UTF_8)
-        }
-    } catch (e: Exception) {
-        ""
-    }
-
-    private fun geminiKeyAt(slot: Int): String {
-        val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, "") ?: ""
-        if (stored.isEmpty()) return ""
-        return decryptGeminiKey(stored)
-    }
-
-    private fun geminiSlotState(slot: Int): String {
-        val prefs = bossPrefs()
-        if ((prefs.getString(KEY_GEMINI_PREFIX + slot, "") ?: "").isEmpty()) {
-            return "empty"
-        }
-        val marked = prefs.getString(KEY_GEMINI_STATE_PREFIX + slot, "") ?: ""
-        if (marked == "wrong") return "wrong"
-        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-        val allLimited = GEMINI_MODELS.all { model ->
-            prefs.getString(KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model, "") == today
-        }
-        return if (allLimited) "limit" else "ready"
     }
 
     private fun geminiReadyCount(): Int =
@@ -6447,7 +6479,8 @@ class MainActivity : Activity() {
             "the backup. In the Danger section you can pause or remove " +
             "a worker. A paused worker gets no work.\n\n" +
             "THEME AND UPDATE\n" +
-            "Settings: pick a theme (it changes at once), check for " +
+            "Settings: Light or Dark theme (it changes at once), " +
+            "check for " +
             "updates, turn notifications on or off in More. You get a " +
             "notification when work finishes, fails, stops or waits " +
             "for approval.\n\n" +

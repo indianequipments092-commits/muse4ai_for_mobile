@@ -1,4 +1,4 @@
-# Muse Team (1.2-manager)
+# Muse Team (1.3-light-dark)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,11 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.2-manager (includes 1.1-boss)
+## What is new in 1.3-light-dark (includes 1.2-manager)
+
+- **Earlier Minimal look is back:** light background, white cards,
+  green accent. **Theme means only Light / Dark** in Settings;
+  all colour themes are removed. Your Light/Dark choice is saved.
 
 - **BOSS card at the top of Team** (premium crown icon): status
   Ready/No key, model name, and how many of the 10 keys are ready.
@@ -51,7 +55,7 @@ same chat.
 - Everything from 1.0-clean stays: connect cache/reuse with no
   "connecting" wording, no wrong signed-out, all-English UI, tiny
   Back bar, Open (never Sign in) for signed-in workers, design 4
-  Clean White default with theme picker in Settings
+  Minimal look, Light/Dark only in Settings
   (1/3/4/5/9/10), approval list in one place with Open to Allow,
   notifications, worker profile/backup/pause/handle in grouped
   sections. Sign-ins, employees, theme and history survive the
@@ -82,7 +86,7 @@ same chat.
    files (Identity/Soul/Memory/Skills, read and save with read-back
    check), backup ZIP export/import (never contains sign-in,
    password or API keys), pause/resume, remove.
-8. **Settings:** API Keys, theme picker, update check, guide,
+8. **Settings:** API Keys, Light/Dark theme, update check, guide,
    notifications and clear history in More.
 
 The app never asks for or stores passwords. Sign-in happens only on

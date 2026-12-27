@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "1.2-manager",
+  "versionCode": 13,
+  "versionName": "1.3-light-dark",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss + Manager workflow: Boss (Gemini) is only the brain with no ffmpeg/tools, workers make raw parts, and the Manager you choose in Team edits/renders/joins all parts into one final file. Plan preview shows the Manager step separately. Sign-ins, employees, keys, theme and history stay."
+  "note": "UI now matches the Boss design: big green BOSS card with crown, pills and Chat with Boss button on Team, Work is only the task list with New work Talk to BOSS at the bottom, Settings has one API Keys button. Earlier Minimal look, theme only Light or Dark. Boss, Manager and keys stay. Sign-ins, employees and history stay."
 }
