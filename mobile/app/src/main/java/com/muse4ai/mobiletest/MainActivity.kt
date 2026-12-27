@@ -32,6 +32,14 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.text.style.URLSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -3860,6 +3868,301 @@ class MainActivity : Activity() {
     // Style 1 Claude Cream chat: user chhota bubble right, Boss saaf
     // text left crown avatar ke saath, plan/final elegant card,
     // progress chhoti checklist, galti chhota inline note.
+
+    // ---------- Markdown asal formatted dikhao ----------
+    // Boss/worker/final jawab me ** # ``` jaise nishan waise ke
+    // waise nahi dikhenge: bold asal bold, heading badi, list
+    // goliyon me, link dabne wala, code alag dabbe me copy ke
+    // saath, table saaf. Nishan kabhi na dikhein.
+    private fun markdownInline(text: String): CharSequence {
+        val sb = SpannableStringBuilder()
+        var i = 0
+        fun addStyled(content: String, style: Int) {
+            val start = sb.length
+            sb.append(content)
+            if (style != Typeface.NORMAL) sb.setSpan(
+                StyleSpan(style), start, sb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        while (i < text.length) {
+            when {
+                text.startsWith("**", i) || text.startsWith("__", i) -> {
+                    val mark = text.substring(i, i + 2)
+                    val end = text.indexOf(mark, i + 2)
+                    if (end > i + 2) {
+                        // Bold ke andar italic/code bhi chal sake.
+                        val inner = markdownInline(
+                            text.substring(i + 2, end))
+                        val start = sb.length
+                        sb.append(inner)
+                        sb.setSpan(StyleSpan(Typeface.BOLD), start,
+                            sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = end + 2
+                    } else { sb.append(text[i]); i++ }
+                }
+                text[i] == '*' || text[i] == '_' -> {
+                    val end = text.indexOf(text[i], i + 1)
+                    if (end > i + 1) {
+                        addStyled(text.substring(i + 1, end),
+                            Typeface.ITALIC)
+                        i = end + 1
+                    } else { sb.append(text[i]); i++ }
+                }
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
+                    if (end > i + 1) {
+                        val start = sb.length
+                        sb.append(text.substring(i + 1, end))
+                        sb.setSpan(TypefaceSpan("monospace"), start,
+                            sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        sb.setSpan(BackgroundColorSpan(chatBorder()),
+                            start, sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = end + 1
+                    } else { sb.append(text[i]); i++ }
+                }
+                text[i] == '[' -> {
+                    val close = text.indexOf("](", i)
+                    val endParen = if (close > 0)
+                        text.indexOf(')', close + 2) else -1
+                    if (close > i && endParen > close) {
+                        val labelText = text.substring(i + 1, close)
+                        val url = text.substring(close + 2, endParen)
+                        val start = sb.length
+                        sb.append(labelText)
+                        sb.setSpan(URLSpan(url), start, sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        sb.setSpan(ForegroundColorSpan(chatAccent()),
+                            start, sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = endParen + 1
+                    } else { sb.append(text[i]); i++ }
+                }
+                text.startsWith("https://", i) ||
+                    text.startsWith("http://", i) -> {
+                    var end = i
+                    while (end < text.length &&
+                        !text[end].isWhitespace() &&
+                        text[end] != ')' && text[end] != ']') end++
+                    val url = text.substring(i, end)
+                        .trimEnd('.', ',', ';')
+                    val start = sb.length
+                    sb.append(url)
+                    sb.setSpan(URLSpan(url), start, sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(chatAccent()),
+                        start, sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    i += url.length
+                }
+                else -> { sb.append(text[i]); i++ }
+            }
+        }
+        return sb
+    }
+
+    private fun markdownTextView(text: String, size: Float,
+                                 color: Int, bold: Boolean = false,
+                                 italic: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = markdownInline(text)
+            textSize = size
+            setTextColor(color)
+            setLineSpacing(0f, 1.4f)
+            setTextIsSelectable(true)
+            movementMethod = LinkMovementMethod.getInstance()
+            if (bold || italic) setTypeface(typeface,
+                if (bold && italic) Typeface.BOLD_ITALIC
+                else if (bold) Typeface.BOLD else Typeface.ITALIC)
+        }
+
+    private fun markdownView(raw: String, baseSize: Float = 15.5f):
+            LinearLayout {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val lines = raw.lines()
+        var i = 0
+        fun addBlock(view: View, top: Int = 2) {
+            root.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(top)
+            })
+        }
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> i++
+                trimmed.startsWith("```") -> {
+                    // Code alag dabbe me, copy button ke saath.
+                    val codeLines = mutableListOf<String>()
+                    i++
+                    while (i < lines.size &&
+                        !lines[i].trim().startsWith("```")) {
+                        codeLines.add(lines[i]); i++
+                    }
+                    if (i < lines.size) i++
+                    val code = codeLines.joinToString("\n")
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(6))
+                        background = roundedBackground(
+                            chatBorder(), chatBorder(), 12)
+                    }
+                    box.addView(TextView(this).apply {
+                        text = code
+                        textSize = 13.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(chatInk())
+                        setLineSpacing(0f, 1.35f)
+                        setTextIsSelectable(true)
+                    })
+                    val copyRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    copyRow.addView(bossIconButton(
+                        R.drawable.ic_copy, "Copy code",
+                        chatMuted(), Color.TRANSPARENT,
+                        Color.TRANSPARENT) {
+                        copyBossText(code, "Code copied.")
+                    }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                    box.addView(copyRow)
+                    addBlock(box, 6)
+                }
+                trimmed.startsWith("|") && i + 1 < lines.size &&
+                    lines[i + 1].trim().startsWith("|") &&
+                    lines[i + 1].contains("---") -> {
+                    // Table saaf: har row, header bold, nishan gayab.
+                    val table = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = roundedBackground(chatCard(),
+                            chatBorder(), 12)
+                    }
+                    var first = true
+                    while (i < lines.size &&
+                        lines[i].trim().startsWith("|")) {
+                        val rowLine = lines[i].trim()
+                        i++
+                        if (rowLine.contains("---") &&
+                            rowLine.replace("|", "")
+                                .replace("-", "").replace(":", "")
+                                .isBlank()) continue
+                        val cells = rowLine.trim('|')
+                            .split("|").map { it.trim() }
+                        val rowView = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                        }
+                        for (cell in cells) {
+                            rowView.addView(markdownTextView(cell,
+                                14f, chatInk(), bold = first),
+                                LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT, 1f).apply {
+                                    setPadding(dp(4), dp(2),
+                                        dp(4), dp(2))
+                                })
+                        }
+                        table.addView(rowView)
+                        first = false
+                    }
+                    addBlock(table, 6)
+                }
+                trimmed.startsWith("#") -> {
+                    val level = trimmed.takeWhile { it == '#' }.length
+                    val heading = trimmed.drop(level).trim()
+                    if (heading.isNotEmpty()) {
+                        addBlock(markdownTextView(heading,
+                            when (level) {
+                                1 -> 21f; 2 -> 18.5f; else -> 16.5f
+                            }, chatInk(), bold = true),
+                            if (root.childCount == 0) 0 else 10)
+                    }
+                    i++
+                }
+                trimmed == "---" || trimmed == "***" ||
+                    trimmed == "___" -> {
+                    addBlock(View(this).apply {
+                        setBackgroundColor(chatBorder())
+                    }, 8)
+                    root.getChildAt(root.childCount - 1)
+                        .layoutParams.height = dp(1)
+                    i++
+                }
+                trimmed.startsWith("- ") ||
+                    trimmed.startsWith("* ") ||
+                    trimmed.startsWith("+ ") -> {
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(dp(6), 0, 0, 0)
+                    }
+                    rowView.addView(label("\u2022", baseSize,
+                        chatAccent()).apply {
+                        setPadding(0, 0, dp(8), 0)
+                    })
+                    rowView.addView(markdownTextView(
+                        trimmed.drop(2), baseSize, chatInk()),
+                        LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addBlock(rowView)
+                    i++
+                }
+                trimmed.matches(Regex("^\\d+[.)]\\s+.*")) -> {
+                    val num = trimmed.substringBefore(" ")
+                    val rest = trimmed.substringAfter(" ")
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(dp(6), 0, 0, 0)
+                    }
+                    rowView.addView(label(num, baseSize,
+                        chatAccent()).apply {
+                        setPadding(0, 0, dp(8), 0)
+                        setTypeface(typeface, Typeface.BOLD)
+                    })
+                    rowView.addView(markdownTextView(rest, baseSize,
+                        chatInk()), LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addBlock(rowView)
+                    i++
+                }
+                trimmed.startsWith("> ") -> {
+                    addBlock(markdownTextView(trimmed.drop(2),
+                        baseSize, chatMuted(), italic = true)
+                        .apply { setPadding(dp(12), 0, 0, 0) })
+                    i++
+                }
+                else -> {
+                    // Lagatar aam line ek paragraph.
+                    val para = StringBuilder(trimmed)
+                    i++
+                    while (i < lines.size) {
+                        val next = lines[i].trim()
+                        if (next.isEmpty() ||
+                            next.startsWith("#") ||
+                            next.startsWith("```") ||
+                            next.startsWith("- ") ||
+                            next.startsWith("* ") ||
+                            next.startsWith("|") ||
+                            next.startsWith("> ")) break
+                        para.append(" ").append(next)
+                        i++
+                    }
+                    addBlock(markdownTextView(para.toString(),
+                        baseSize, chatInk()))
+                }
+            }
+        }
+        if (root.childCount == 0) {
+            root.addView(markdownTextView(raw, baseSize, chatInk()))
+        }
+        return root
+    }
+
     private fun renderBossChat() {
         if (!::bossMessages.isInitialized) return
         bossMessages.removeAllViews()
@@ -3926,7 +4229,8 @@ class MainActivity : Activity() {
                         layoutParams =
                             LinearLayout.LayoutParams(dp(18), dp(18))
                     })
-                    line.addView(label(text, 13.5f, chatMuted()).apply {
+                    line.addView(markdownTextView(text, 13.5f,
+                        chatMuted()).apply {
                         setPadding(dp(6), 0, 0, 0)
                     }, LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -3950,9 +4254,9 @@ class MainActivity : Activity() {
                                 topMargin = dp(2)
                             }
                     })
-                    line.addView(label(text, 13.5f, chatMuted()).apply {
+                    line.addView(markdownTextView(text, 13.5f,
+                        chatMuted()).apply {
                         setPadding(dp(6), 0, 0, 0)
-                        setTextIsSelectable(true)
                     }, LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     bossMessages.addView(line, LinearLayout.LayoutParams(
@@ -3992,10 +4296,7 @@ class MainActivity : Activity() {
                         val shown = if (!expanded &&
                             bodyText.length > 600)
                             bodyText.take(600) + "\u2026" else bodyText
-                        card.addView(label(shown, 15f, chatInk()).apply {
-                            setLineSpacing(0f, 1.4f)
-                            setTextIsSelectable(true)
-                        })
+                        card.addView(markdownView(shown, 15f))
                         val btnRow = LinearLayout(this).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -4041,19 +4342,13 @@ class MainActivity : Activity() {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(10), dp(2), 0, 0)
                     }
-                    val body = TextView(this).apply {
-                        this.text = text
-                        textSize = 15.5f
-                        setTextColor(chatInk())
-                        setLineSpacing(0f, 1.4f)
-                        setTextIsSelectable(true)
-                        if (role == "plan" || role == "final") {
-                            setPadding(dp(14), dp(12), dp(14), dp(12))
-                            background = roundedBackground(chatCard(),
-                                if (role == "final") chatAccent()
-                                else chatBorder(), 18,
-                                if (role == "final") 2 else 1)
-                        }
+                    val body = markdownView(text, 15.5f)
+                    if (role == "plan" || role == "final") {
+                        body.setPadding(dp(14), dp(12), dp(14), dp(12))
+                        body.background = roundedBackground(chatCard(),
+                            if (role == "final") chatAccent()
+                            else chatBorder(), 18,
+                            if (role == "final") 2 else 1)
                     }
                     column.addView(body)
                     if (role == "final") {
@@ -4087,11 +4382,13 @@ class MainActivity : Activity() {
         refreshBossActions()
     }
 
-    private fun copyBossText(text: String) {
+    private fun copyBossText(text: String,
+                             doneLabel: String =
+                                 "Final answer copied.") {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE)
             as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Boss final answer", text))
-        bossStatusLabel.text = "Final answer copied."
+        bossStatusLabel.text = doneLabel
     }
 
     private fun startBossTyping() {
@@ -4485,7 +4782,12 @@ class MainActivity : Activity() {
             "lecture, no repeating what workers said (their " +
             "replies show in their own cards). Final account: " +
             "maximum 6 short lines unless the user asked for " +
-            "long content itself.\n" +
+            "long content itself. WRITE CLEAN: the app shows " +
+            "your reply formatted, so write like a person, not " +
+            "like code. No JSON, no code block, no markdown " +
+            "marks (** # ```) unless the user asked for code " +
+            "itself. Simple short lines; a short list only when " +
+            "it truly helps.\n" +
             "WHAT YOU DO: understand the order, make a plan, split " +
             "work (workers make raw parts, the Manager makes one " +
             "final file), show a plan card, watch progress, show " +

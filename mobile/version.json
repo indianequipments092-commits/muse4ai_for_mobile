@@ -1,6 +1,6 @@
 {
-  "versionCode": 23,
-  "versionName": "1.13-100mb",
+  "versionCode": 24,
+  "versionName": "1.14-chat-saaf",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "File limit is now 100 MB. Big files go in pieces with progress percent and MB shown; Stop stops the upload at once and the half-uploaded part is cleaned. Boss gets name, size, type and the zip list for big files; the real file goes to workers and Manager. Sign-ins, employees, keys and chats stay."
+  "note": "Clean formatted chat: Boss, worker and Final replies show formatted - bold is bold, headings big, lists with bullets, links tappable, code in its own box with copy, tables clean. Markdown marks never show. Also file limit 100 MB in pieces with progress and instant Stop. Sign-ins, employees, keys and chats stay."
 }
