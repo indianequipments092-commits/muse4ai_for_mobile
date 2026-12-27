@@ -1,4 +1,4 @@
-# Muse4AI Mobile (step 2: employee wala)
+# Muse4AI Mobile (step 2: employee wala + automatic update)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -25,6 +25,16 @@ Step 2 me employee layer hai:
   nayi chat shuru hogi.
 - Order bhejne wala WebView chhupa rehta hai, robots wala lamba text
   ab screen par nahi dikhta.
+
+- **Automatic update:** app khulte hi aur "Update check karo" button se
+  repo ke `mobile/version.json` se naya version check hota hai. Naya
+  mile to ek tap me APK download hokar install wala page khul jata hai.
+  Pehli baar phone install ki ijazat maang sakta hai; app Hinglish me
+  samjha kar Settings tak le jata hai. Update purane ke upar lagta hai,
+  login aur employee bache rehte hain. APK GitHub Release ke
+  `app-debug.apk` asset se aata hai
+  (`releases/latest/download/app-debug.apk`); release na mile to app
+  saaf error deta hai, crash nahi hota.
 
 Master AI (khud soch kar kaam baantne wala) abhi nahi hai; woh agla
 step hai.

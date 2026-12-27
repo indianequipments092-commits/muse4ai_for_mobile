@@ -1,11 +1,23 @@
 package com.muse4ai.mobiletest
 
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -26,6 +38,9 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.ArrayDeque
 import java.util.UUID
 
@@ -68,7 +83,12 @@ class MainActivity : Activity() {
     private lateinit var nameInput: EditText
     private lateinit var orderInput: EditText
     private lateinit var resultView: TextView
-    private lateinit var employeeContainer: LinearLayout
+    private lateinit var resultScroll: ScrollView
+    private val actionButtons = mutableListOf<Button>()
+    private var updateDownloading = false
+    private var updateDownloadId = -1L
+    private var updateReceiver: BroadcastReceiver? = null
+    private lateinit var employeeContainer: View
     private lateinit var signInContainer: LinearLayout
     private lateinit var signInTitle: TextView
     private lateinit var signInStatus: TextView
@@ -130,6 +150,7 @@ class MainActivity : Activity() {
                 "\nDhyaan do: is phone ka WebView alag-alag profile nahi deta, " +
                 "isliye dusra employee nahi judega. WebView update karke dekho."
         }
+        checkForUpdate(manual = false)
     }
 
     // ---------- UI ----------
@@ -144,11 +165,24 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(6))
         }
 
-    private fun button(text: String, onClick: () -> Unit): Button =
+    private fun button(text: String, track: Boolean = true, onClick: () -> Unit): Button =
         Button(this).apply {
             this.text = text
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            if (track) actionButtons.add(this)
             setOnClickListener { onClick() }
         }
+
+    // Kaam chal raha ho to action button band, taaki double-tap se
+    // wahi order do baar na jaye. Update download ke time bhi band.
+    private fun refreshActionStates() {
+        val enabled = !busy && !updateDownloading
+        for (b in actionButtons) b.isEnabled = enabled
+        for (i in 0 until listContainer.childCount) {
+            listContainer.getChildAt(i).isEnabled = enabled
+        }
+    }
 
     private fun row(vararg buttons: Button): LinearLayout =
         LinearLayout(this).apply {
@@ -168,8 +202,16 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
-        employeeContainer = employeeRoot
-        root.addView(employeeRoot, FrameLayout.LayoutParams(
+        // Employee screen scroll hoti hai: keyboard khulne par bhi
+        // order dabba aur bhejne wale button dab kar gayab nahi hote,
+        // upar-neeche karke sab tak pahuncha ja sakta hai.
+        val employeeScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(employeeRoot, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        employeeContainer = employeeScroll
+        root.addView(employeeScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         employeeRoot.addView(label("Muse4AI Mobile — Employee", 20f, Color.BLACK))
@@ -178,7 +220,13 @@ class MainActivity : Activity() {
 
         employeeRoot.addView(label("Employee list (tap karke chuno):"))
         listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val listScroll = ScrollView(this).apply { addView(listContainer) }
+        val listScroll = ScrollView(this).apply {
+            addView(listContainer)
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
+        }
         employeeRoot.addView(listScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(132)))
 
@@ -217,9 +265,19 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             text = "Jawab yaha aayega."
         }
-        val resultScroll = ScrollView(this).apply { addView(resultView) }
+        resultScroll = ScrollView(this).apply {
+            addView(resultView)
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
+        }
         employeeRoot.addView(resultScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
+        employeeRoot.addView(row(
+            button("Jawab copy karo") { copyResults() },
+            button("Update check karo") { checkForUpdate(manual = true) }
+        ))
 
         signInContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -232,7 +290,7 @@ class MainActivity : Activity() {
             "Apne Muse account se login karo. Chat wala page aane par " +
                 "\"Sign-in ho gaya, wapas jao\" dabao.")
         signInContainer.addView(signInStatus)
-        signInContainer.addView(button("Sign-in ho gaya, wapas jao") { closeSignIn() })
+        signInContainer.addView(button("Sign-in ho gaya, wapas jao", track = false) { closeSignIn() })
         // Sign-in WebView iske baad judta hai aur bachi hui poori
         // screen leta hai (createWebView weight 1 deta hai).
         root.addView(signInContainer, FrameLayout.LayoutParams(
@@ -320,7 +378,7 @@ class MainActivity : Activity() {
         }
         for (emp in employees) {
             val marker = if (emp.id == selectedId) "▶ " else ""
-            val b = button(marker + emp.name + " — " + statusText(emp)) {
+            val b = button(marker + emp.name + " — " + statusText(emp), track = false) {
                 selectedId = emp.id
                 saveEmployees()
                 refreshList()
@@ -331,6 +389,7 @@ class MainActivity : Activity() {
             listContainer.addView(b, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        refreshActionStates()
     }
 
     private fun addEmployee() {
@@ -622,12 +681,17 @@ class MainActivity : Activity() {
     }
 
     private fun enqueue(jobs: List<Job>) {
+        if (busy || updateDownloading) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return
+        }
         if (signInWebView != null) closeSignIn()
         for (job in jobs) {
             val emp = employeeById(job.employeeId) ?: continue
             queue.add(job)
             setBlock(emp.id, emp.name + " — line me hai...")
         }
+        refreshActionStates()
         if (!busy) processNext()
     }
 
@@ -637,6 +701,7 @@ class MainActivity : Activity() {
             busy = false
             currentJob = null
             statusView.text = "Sab ho gaya. Jawab neeche hai."
+            refreshActionStates()
             return
         }
         val emp = employeeById(job.employeeId)
@@ -645,6 +710,7 @@ class MainActivity : Activity() {
             return
         }
         busy = true
+        refreshActionStates()
         currentJob = job
         currentToken++
         val token = currentToken
@@ -778,6 +844,258 @@ class MainActivity : Activity() {
         } else {
             resultBlocks.values.joinToString("\n\n———\n\n")
         }
+        resultScroll.post { resultScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun copyResults() {
+        val text = resultView.text.toString()
+        if (text.isBlank() || text == "Jawab yaha aayega.") {
+            statusView.text = "Copy karne ke liye pehle jawab aane do."
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Muse ka jawab", text))
+        statusView.text = "Jawab copy ho gaya. Jaha chaho paste kar do."
+    }
+
+    // ---------- Automatic update ----------
+
+    @Suppress("DEPRECATION")
+    private fun currentVersionCode(): Long {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+            else info.versionCode.toLong()
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
+    /**
+     * Repo ke mobile/version.json se naya version check karta hai.
+     * App khulte hi chup-chaap check hota hai (naya mile tabhi bolta
+     * hai); button se check karne par har haal me jawab deta hai.
+     * Release/APK na mile to saaf error, crash kabhi nahi.
+     */
+    private fun checkForUpdate(manual: Boolean) {
+        if (updateDownloading) {
+            if (manual) statusView.text = "Update download ho raha hai, ruko."
+            return
+        }
+        if (manual) statusView.text = "Update check ho raha hai..."
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(VERSION_JSON_URL).openConnection() as HttpURLConnection
+                connection.connectTimeout = 10000
+                connection.readTimeout = 10000
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                val code = connection.responseCode
+                if (code != 200) {
+                    runOnUiThread {
+                        if (manual) statusView.text =
+                            "Update check nahi hua (status " + code + "). " +
+                                "Internet check karke dobara try karo."
+                    }
+                    return@Thread
+                }
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                val obj = JSONObject(body)
+                val latestCode = obj.optLong("versionCode", 0L)
+                val latestName = obj.optString("versionName", "")
+                val apkUrl = obj.optString("apkUrl", "")
+                val note = obj.optString("note", "")
+                runOnUiThread {
+                    when {
+                        latestCode > currentVersionCode() && apkUrl.isNotEmpty() ->
+                            showUpdateDialog(latestCode, latestName, apkUrl, note)
+                        manual -> statusView.text =
+                            "App sabse naya hai. Koi update nahi hai."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (manual) statusView.text =
+                        "Update check nahi hua: " + (e.message ?: "internet ki dikkat") +
+                            ". Dobara try karo."
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }.start()
+    }
+
+    private fun showUpdateDialog(
+        latestCode: Long, latestName: String, apkUrl: String, note: String
+    ) {
+        val message = "Naya version " + latestName + " taiyaar hai." +
+            if (note.isNotEmpty()) "\n\n" + note else ""
+        AlertDialog.Builder(this)
+            .setTitle("Update aaya hai")
+            .setMessage(message + "\n\nUpdate karne par login aur employee bache rahenge.")
+            .setPositiveButton("Update karo") { _, _ ->
+                startUpdateDownload(latestCode, apkUrl)
+            }
+            .setNegativeButton("Baad me", null)
+            .show()
+    }
+
+    private fun startUpdateDownload(latestCode: Long, apkUrl: String) {
+        if (busy) {
+            statusView.text = "Order ja raha hai, pehle woh pura hone do, phir update karo."
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("Install ki ijazat chahiye")
+                .setMessage(
+                    "Update install karne ke liye is app ko ijazat deni hogi. " +
+                        "\"Ijazat do\" dabao, waha is app ke liye " +
+                        "\"Allow\" on karo, phir wapas aakar dobara " +
+                        "\"Update check karo\" dabao.")
+                .setPositiveButton("Ijazat do") { _, _ ->
+                    try {
+                        startActivity(Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + packageName)))
+                    } catch (e: Exception) {
+                        statusView.text = "Settings nahi khula. Phone ki Settings me " +
+                            "jaakar is app ko install ki ijazat do."
+                    }
+                }
+                .setNegativeButton("Baad me", null)
+                .show()
+            return
+        }
+        try {
+            val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            if (dir != null) {
+                val old = File(dir, "app-update-" + latestCode + ".apk")
+                if (old.exists()) old.delete()
+            }
+            val request = DownloadManager.Request(Uri.parse(apkUrl))
+                .setTitle("Muse4AI Mobile update")
+                .setDescription("Naya version download ho raha hai")
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(
+                    this, Environment.DIRECTORY_DOWNLOADS,
+                    "app-update-" + latestCode + ".apk")
+            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            updateDownloadId = manager.enqueue(request)
+            updateDownloading = true
+            refreshActionStates()
+            statusView.text = "Update download ho raha hai... 0%"
+            registerUpdateReceiver()
+            pollUpdateProgress(manager)
+        } catch (e: Exception) {
+            updateDownloading = false
+            refreshActionStates()
+            statusView.text = "Update download shuru nahi hua: " +
+                (e.message ?: "wajah nahi mili") + ". Dobara try karo."
+        }
+    }
+
+    @Suppress("UnspecifiedRegisterReceiverFlag")
+    private fun registerUpdateReceiver() {
+        unregisterUpdateReceiver()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (id == updateDownloadId) finishUpdateDownload()
+            }
+        }
+        updateReceiver = receiver
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    private fun unregisterUpdateReceiver() {
+        updateReceiver?.let {
+            try { unregisterReceiver(it) } catch (e: Exception) { }
+        }
+        updateReceiver = null
+    }
+
+    private fun pollUpdateProgress(manager: DownloadManager) {
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (!updateDownloading) return
+                try {
+                    val cursor = manager.query(
+                        DownloadManager.Query().setFilterById(updateDownloadId))
+                    if (cursor != null && cursor.moveToFirst()) {
+                        val status = cursor.getInt(cursor.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_STATUS))
+                        val done = cursor.getLong(cursor.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        val total = cursor.getLong(cursor.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        cursor.close()
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            finishUpdateDownload()
+                            return
+                        }
+                        if (status == DownloadManager.STATUS_FAILED) {
+                            finishUpdateDownload()
+                            return
+                        }
+                        if (total > 0) {
+                            statusView.text = "Update download ho raha hai... " +
+                                (done * 100 / total) + "%"
+                        }
+                    } else {
+                        cursor?.close()
+                    }
+                } catch (e: Exception) {
+                    // Progress na mile to bhi download chalta rahega;
+                    // complete wala signal install khol dega.
+                }
+                handler.postDelayed(this, 700)
+            }
+        }, 700)
+    }
+
+    private fun finishUpdateDownload() {
+        if (!updateDownloading) return
+        updateDownloading = false
+        unregisterUpdateReceiver()
+        refreshActionStates()
+        val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val uri = try {
+            manager.getUriForDownloadedFile(updateDownloadId)
+        } catch (e: Exception) {
+            null
+        }
+        if (uri == null) {
+            statusView.text = "Update download nahi hua. Internet check karke " +
+                "\"Update check karo\" dobara dabao."
+            return
+        }
+        statusView.text = "Update download ho gaya. Install wala page khul raha hai."
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            statusView.text = "Install wala page nahi khula: " +
+                (e.message ?: "wajah nahi mili") +
+                ". Downloads me app-update wali file se install kar lo."
+        }
+    }
+
+    override fun onDestroy() {
+        unregisterUpdateReceiver()
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -805,6 +1123,9 @@ class MainActivity : Activity() {
         private const val STATUS_LOGIN_NAHI = "login_nahi"
         private const val MUSE_HOME = "https://muse.ai/"
         private const val GATEWAY_PAGE = "https://muse.ai/robots.txt"
+        private const val VERSION_JSON_URL =
+            "https://raw.githubusercontent.com/indianequipments092-commits/" +
+                "muse4ai_for_mobile/main/mobile/version.json"
 
         // Desktop ke window.__msg API par chalta hai (gatewayPage.ts),
         // bilkul step-1 jaisa. %ORDER%/%SESSION%/%MODE% app bhar deta hai.
