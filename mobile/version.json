@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "0.9-sab",
+  "versionCode": 10,
+  "versionName": "1.0-clean",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Step 6 sab ek sath, aur app shuru se easy: naam Muse Team aur naya icon, setup guide jo agla step bataye, login hai to Open button, Chat/Image/Video type, Batch (100 order tak), Library (khojo/star), asal Muse profile file (Identity/Soul/Memory/Skills), backup ZIP, handle/avatar, employee roko/chalu, aaj ki ginati, notification aur guide. Login, employee aur purane kaam bache rahenge."
+  "note": "Clean update: design 4 Clean White look with theme picker in Settings (Black Glass, Royal Gold, Gradient, Royal Purple, Future Holo), all English text, tiny Back bar on employee page, Chat with Master button, and orders no longer reconnect every time. Sign-ins, employees and past work stay."
 }
