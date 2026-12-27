@@ -1,0 +1,60 @@
+name: Build mobile APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/build-mobile-apk.yml"
+      - "desktop/src/page/**"
+      - "desktop/src/shared/gateway/**"
+      - "desktop/src/shared/museChoices.ts"
+      - "desktop/src/shared/employee/scope.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # Desktop wala hi gateway code bundle hota hai; mobile app use
+      # WebView ke andar chalata hai. Koi copy nahi, hamesha taaza code.
+      - name: Bundle desktop gateway for the WebView
+        run: >
+          npx -y esbuild@0.24.0 desktop/src/page/gatewayPage.ts
+          --bundle --format=iife --platform=browser --target=es2020
+          --outfile=mobile/app/src/main/assets/gateway.js
+
+      - name: Check gateway bundle
+        run: test -s mobile/app/src/main/assets/gateway.js && ls -l mobile/app/src/main/assets/gateway.js
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK
+        run: gradle -p mobile assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse4ai-mobile-test-apk
+          path: mobile/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
