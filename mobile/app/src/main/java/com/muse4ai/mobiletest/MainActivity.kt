@@ -289,6 +289,11 @@ class MainActivity : Activity() {
     private var bossStopRequested = false
     private var bossPendingPlan: List<Pair<String, String>>? = null
     private var bossOrder = ""
+    private var bossManagerTask = ""
+    private var bossNeedsManager = false
+    private var managerReply = ""
+    private lateinit var managerLabel: TextView
+    private lateinit var detailManagerButton: Button
     private var bossFileName = ""
     private var bossFileMime = ""
     private var bossFileB64 = ""
@@ -335,7 +340,8 @@ class MainActivity : Activity() {
                 if (token != currentToken) return@runOnUiThread
                 val emp = employeeById(employeeId) ?: return@runOnUiThread
                 statusView.text = emp.name + ": " + message
-                if (flowStage == "boss_working" &&
+                if ((flowStage == "boss_working" ||
+                        flowStage == "boss_manager") &&
                     ::bossStatusLabel.isInitialized) {
                     bossStatusLabel.text = emp.name + ": " + message
                 }
@@ -925,6 +931,8 @@ class MainActivity : Activity() {
         }
         teamRoot.addView(setupGuideContainer)
         teamRoot.addView(sectionTitle("Workers"))
+        managerLabel = label("")
+        teamRoot.addView(managerLabel)
         listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         teamRoot.addView(listContainer)
         val addWorkerBox = collapsible(teamRoot, "Add worker")
@@ -1270,6 +1278,12 @@ class MainActivity : Activity() {
             detailCheckButton
         ))
 
+        detailManagerButton = button("Make Manager", track = false,
+            iconRes = R.drawable.ic_manager) { toggleManagerSelected() }
+        detailScrollInner.addView(row(detailManagerButton))
+        detailScrollInner.addView(label(
+            "Manager has the tools (ffmpeg, render, edit). All raw parts " +
+                "go to the Manager, who makes one final file."))
         val pehchan = collapsible(detailScrollInner, "Identity (role, handle, note)")
         pehchan.addView(label("Role (e.g. Scriptwriter, empty = remove role):"))
         detailRoleInput = input(single = true)
@@ -1634,7 +1648,7 @@ class MainActivity : Activity() {
         if (!::setupGuideContainer.isInitialized) return
         val anyLogin = employees.any { it.status == STATUS_LOGIN_HAI }
         val hasKey = geminiReadyCount() > 0
-        if (hasKey && employees.isNotEmpty() && anyLogin) {
+        if (hasKey && employees.isNotEmpty() && anyLogin && managerReady()) {
             setupGuideContainer.visibility = View.GONE
             return
         }
@@ -1658,7 +1672,8 @@ class MainActivity : Activity() {
         stepLine(hasKey, "1) Add a Gemini API key (Settings, API Keys)")
         stepLine(employees.isNotEmpty(), "2) Add a worker")
         stepLine(anyLogin, "3) Sign in the worker")
-        stepLine(false, "4) Tell the BOSS your work")
+        stepLine(managerReady(), "4) Choose a Manager (final file maker)")
+        stepLine(false, "5) Tell the BOSS your work")
         val nextText: String
         val nextAction: () -> Unit
         when {
@@ -1680,6 +1695,13 @@ class MainActivity : Activity() {
                     selectedId = emp.id
                     saveEmployees()
                     openSignIn()
+                }
+            }
+            !managerReady() -> {
+                nextText = "Choose Manager"
+                nextAction = {
+                    showTab("team")
+                    statusView.text = "Tap a worker, then tap \"Make Manager\"."
                 }
             }
             else -> {
@@ -1712,10 +1734,11 @@ class MainActivity : Activity() {
                 "In Settings, tap API Keys and add a free Gemini key from " +
                 "Google AI Studio. You can add up to 10 keys, one from " +
                 "each mail. Never send a key in chat.",
-            "Boss flow in 5 steps" to
-                "1) Tell the BOSS your work in Boss chat. 2) Boss makes a " +
-                "plan. 3) You tap \"Send plan to workers\". 4) Workers do " +
-                "the work. 5) The final answer comes in the same Boss chat.",
+            "Boss, Manager, Workers" to
+                "BOSS is only the brain (plan and check, no ffmpeg). " +
+                "Workers make raw parts. MANAGER has the tools — all raw " +
+                "parts go to the Manager, who edits/renders and makes " +
+                "one final file. Choose the Manager in Team.",
             "Ready, let's start" to
                 "Add a key, sign in a worker, then tell the BOSS your work. " +
                 "The step guide in Team shows the next step."
@@ -1782,6 +1805,8 @@ class MainActivity : Activity() {
         detailTitle.text = emp.name
         val handleLine = if (emp.handle.isEmpty()) "" else handleText(emp) + "\n"
         detailInfo.text = handleLine +
+            (if (emp.id == managerId()) "MANAGER — final assembly " +
+                "(edit/render, one final file)\n" else "") +
             "Login: " + statusText(emp) +
             (if (emp.paused) "\nPaused — no orders will go." else "") +
             "\n" + statsText(emp)
@@ -1804,6 +1829,10 @@ class MainActivity : Activity() {
         }
         detailPauseButton.text =
             if (emp.paused) "Resume employee" else "Pause employee"
+        if (::detailManagerButton.isInitialized) {
+            detailManagerButton.text =
+                if (emp.id == managerId()) "Remove Manager" else "Make Manager"
+        }
         detailRoleInput.setText(emp.role)
         detailHandleInput.setText(emp.handle)
         detailNoteInput.setText(emp.note)
@@ -2129,9 +2158,18 @@ class MainActivity : Activity() {
                 setPadding(0, 0, 0, dp(2))
             })
             texts.addView(label(
-                "Login: " + statusText(emp) +
+                (if (emp.id == managerId()) "MANAGER  •  " else "") +
+                    "Login: " + statusText(emp) +
                     if (emp.paused) "  •  Paused" else ""
-            ).apply { setPadding(0, 0, 0, 0) })
+            ).apply {
+                setPadding(0, 0, 0, 0)
+                if (emp.id == managerId()) {
+                    setCompoundDrawables(
+                        icon(R.drawable.ic_manager, colAccent, 16),
+                        null, null, null)
+                    compoundDrawablePadding = dp(6)
+                }
+            })
             card.addView(texts)
             // Signed in: sirf Open. Not signed in: sirf Sign in.
             val openBtn = if (emp.status == STATUS_LOGIN_NAHI) {
@@ -2159,6 +2197,7 @@ class MainActivity : Activity() {
             listContainer.addView(card, lp)
         }
         refreshBossCard()
+        refreshManagerLabel()
         refreshSetupGuide()
         refreshActionStates()
     }
@@ -2237,6 +2276,49 @@ class MainActivity : Activity() {
             fileB64 = if (attachFile) pendingFileB64 else "")
 
     // ---------- BOSS (Gemini) ----------
+
+    private fun managerId(): String? =
+        bossPrefs().getString(KEY_MANAGER, null)
+    private fun manager(): Employee? = employeeById(managerId())
+    private fun managerReady(): Boolean {
+        val m = manager() ?: return false
+        return m.status != STATUS_LOGIN_NAHI && !m.paused
+    }
+    private fun toggleManagerSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pick a worker first."
+            return
+        }
+        if (managerId() == emp.id) {
+            bossPrefs().edit().remove(KEY_MANAGER).apply()
+            statusView.text = emp.name + " is no longer Manager. " +
+                "Choose a Manager before file work."
+        } else {
+            bossPrefs().edit().putString(KEY_MANAGER, emp.id).apply()
+            statusView.text = emp.name + " is now Manager. Raw parts " +
+                "will go to " + emp.name + " for final assembly."
+        }
+        refreshList()
+        openEmployeeDetail(emp)
+    }
+    private fun refreshManagerLabel() {
+        if (!::managerLabel.isInitialized) return
+        val m = manager()
+        managerLabel.text = when {
+            m == null -> "Manager: not chosen. Tap a worker and tap " +
+                "\"Make Manager\" — the Manager edits/renders and " +
+                "makes one final file."
+            m.paused -> "Manager: " + m.name + " (paused — resume " +
+                "them before file work)"
+            m.status == STATUS_LOGIN_NAHI -> "Manager: " + m.name +
+                " (not signed in — sign in before file work)"
+            else -> "Manager: " + m.name +
+                " — raw parts go here for final assembly."
+        }
+        managerLabel.setCompoundDrawables(
+            icon(R.drawable.ic_manager, colAccent, 18), null, null, null)
+        managerLabel.compoundDrawablePadding = dp(8)
+    }
 
     private data class GeminiResult(
         val ok: Boolean, val text: String = "", val model: String = "",
@@ -2798,13 +2880,29 @@ class MainActivity : Activity() {
         }
         val plan = bossPendingPlan
         if (plan != null) {
-            val sendPlan = button("Send plan to workers", track = false,
-                primary = true, iconRes = R.drawable.ic_send) {
-                confirmBossPlan()
+            if (bossNeedsManager && !managerReady()) {
+                bossActionContainer.addView(label(
+                    "Manager is not ready. Choose a Manager first — " +
+                        "the Manager will edit/render and make one final file.",
+                    16f, colInk))
+                val chooseManager = button("Choose Manager", track = false,
+                    primary = true, iconRes = R.drawable.ic_manager) {
+                    closeBossChat()
+                    showTab("team")
+                    statusView.text = "Tap a worker, then tap \"Make Manager\"."
+                }
+                chooseManager.textSize = 17f
+                chooseManager.minHeight = dp(58)
+                bossActionContainer.addView(row(chooseManager))
+            } else {
+                val sendPlan = button("Send plan to workers", track = false,
+                    primary = true, iconRes = R.drawable.ic_send) {
+                    confirmBossPlan()
+                }
+                sendPlan.textSize = 17f
+                sendPlan.minHeight = dp(60)
+                bossActionContainer.addView(row(sendPlan))
             }
-            sendPlan.textSize = 17f
-            sendPlan.minHeight = dp(60)
-            bossActionContainer.addView(row(sendPlan))
             bossActionContainer.addView(row(
                 button("Cancel", track = false) { cancelBossPlan() }))
             return
@@ -2929,8 +3027,10 @@ class MainActivity : Activity() {
     }
 
     private fun bossPlanPrompt(order: String): String {
+        val mgr = manager()
         val workerLines = employees.joinToString("\n") { emp ->
             "- " + emp.name +
+                (if (emp.id == managerId()) " [MANAGER]" else " [WORKER]") +
                 (if (emp.role.isNotEmpty()) " (" + emp.role + ")" else "") +
                 " · " + statusText(emp) +
                 if (emp.paused) " · paused" else ""
@@ -2938,24 +3038,48 @@ class MainActivity : Activity() {
         val recent = bossChat.takeLast(12).joinToString("\n") { (role, text) ->
             role + ": " + text.take(600)
         }
-        return "You are the BOSS of a small team. The user talks to you in " +
-            "a chat. Your workers are Muse accounts; only workers who are " +
-            "signed in and not paused can receive work.\n\n" +
-            "WORKERS:\n" + workerLines + "\n\n" +
+        return "You are the BOSS. You are only the brain: you think, plan, " +
+            "give orders and check. You have NO tools — no ffmpeg, no " +
+            "rendering, no editing, no file making. Never claim you made, " +
+            "edited, rendered or joined anything yourself. Everything is " +
+            "made by Muse accounts below.\n\n" +
+            "ROLES:\n" +
+            "1) BOSS (you): plan, order, final check and account.\n" +
+            "2) MANAGER (" + (mgr?.name ?: "not chosen yet") + "): a Muse " +
+            "account WITH tools (ffmpeg, render, edit, make files). All " +
+            "raw parts go to the Manager, who edits/renders/joins them " +
+            "into ONE final file and gives that file.\n" +
+            "3) WORKERS: Muse accounts who make raw parts (script, " +
+            "voice, image, scene, frames).\n\n" +
+            "WORKFLOW: user order -> your plan -> user confirms -> " +
+            "workers make raw parts -> raw parts and file info go to " +
+            "the Manager with the order \"edit/render all these parts " +
+            "and make one final file\" -> Manager gives the final " +
+            "file -> you check it and give the account in chat.\n\n" +
+            "TEAM:\n" + workerLines + "\n\n" +
             "RECENT CHAT:\n" + recent + "\n\n" +
             "USER'S NEW MESSAGE:\n" + order + "\n\n" +
-            "Decide: if this is a normal question or chat, answer directly. " +
-            "If this is work for the workers (including \"give T2 this work\"), " +
-            "make a plan: split the work, one clear complete task per worker, " +
-            "only signed-in not-paused workers, worker name exactly as in the list. " +
-            "If the named worker is paused or not signed in, do not plan; " +
-            "explain that in a chat reply. If no worker is ready, explain that.\n\n" +
+            "Decide: normal question/chat -> answer directly. Work -> " +
+            "make a plan. Raw-part tasks go only to WORKERS who are " +
+            "signed in and not paused (never give raw tasks to the " +
+            "Manager when a worker is ready). Set needs_manager=true " +
+            "when a final file must be edited/rendered/joined (video, " +
+            "audio, image file, merged file); then write manager_task: " +
+            "clear final-assembly order for the Manager (what to edit, " +
+            "render, join, exact final file name/format). For text-only " +
+            "work needs_manager=false and manager_task empty. If the " +
+            "named worker is paused/not signed in, or no worker is " +
+            "ready, do not plan; explain in a chat reply.\n\n" +
             "Reply ONLY with JSON, no other text. For chat:\n" +
             "{\"type\":\"chat\",\"reply\":\"your answer\"}\n" +
             "For work:\n" +
             "{\"type\":\"plan\",\"reply\":\"short line about the plan\"," +
-            "\"tasks\":[{\"employee\":\"WorkerName\",\"task\":\"clear complete task\"}]}\n" +
-            "Write reply and tasks in the same language as the user's message."
+            "\"needs_manager\":true," +
+            "\"manager_task\":\"final assembly order for Manager\"," +
+            "\"tasks\":[{\"employee\":\"WorkerName\"," +
+            "\"task\":\"raw part task\"}]}\n" +
+            "Write reply, tasks and manager_task in the same language " +
+            "as the user's message."
     }
 
     private fun handleBossReply(raw: String) {
@@ -2982,8 +3106,12 @@ class MainActivity : Activity() {
             refreshBossActions()
             return
         }
+        bossNeedsManager = obj.optBoolean("needs_manager", false)
+        bossManagerTask = obj.optString("manager_task").trim()
+        val mgr = manager()
         val ready = employees.filter {
-            it.status != STATUS_LOGIN_NAHI && !it.paused
+            it.status != STATUS_LOGIN_NAHI && !it.paused &&
+                (it.id != managerId() || !bossNeedsManager)
         }
         val plan = mutableListOf<Pair<String, String>>()
         val used = mutableSetOf<String>()
@@ -3001,7 +3129,7 @@ class MainActivity : Activity() {
                 plan.add(worker.id to task)
             }
         }
-        if (plan.isEmpty()) {
+        if (plan.isEmpty() && !(bossNeedsManager && managerReady())) {
             appendBossMessage("boss",
                 (if (reply.isNotBlank()) reply + "\n\n" else "") +
                     "I could not make a plan for a ready worker. " +
@@ -3009,6 +3137,10 @@ class MainActivity : Activity() {
                     "then tell me the work again.")
             refreshBossActions()
             return
+        }
+        if (bossNeedsManager && bossManagerTask.isEmpty()) {
+            bossManagerTask = "Edit/render all the raw parts from the " +
+                "workers and make one final file for this order: " + bossOrder
         }
         bossPendingPlan = plan
         val sb = StringBuilder()
@@ -3020,13 +3152,27 @@ class MainActivity : Activity() {
             if (emp.role.isNotEmpty()) sb.append(" (").append(emp.role).append(")")
             sb.append(":\n").append(task)
         }
+        if (bossNeedsManager) {
+            sb.append("\n\nMANAGER step — ")
+            sb.append(mgr?.name ?: "not chosen")
+            sb.append(" will edit/render all raw parts and make one " +
+                "final file:\n").append(bossManagerTask)
+            if (!managerReady()) {
+                sb.append("\n\nManager is not ready. Choose a Manager " +
+                    "in Team (tap a worker, tap \"Make Manager\"), " +
+                    "sign them in and resume them. The plan will not " +
+                    "start until the Manager is ready.")
+            }
+        }
         sb.append("\n\nTap \"Send plan to workers\" to start. " +
             "No work will be sent without your OK.")
         appendBossMessage("plan", sb.toString())
         addTask("Boss order",
             "BOSS → " + plan.joinToString(", ") {
                 employeeById(it.first)?.name ?: "worker"
-            }, bossOrder, "", "Chat")
+            } + if (bossNeedsManager) {
+                " → Manager " + (mgr?.name ?: "not chosen")
+            } else "", bossOrder, "", "Chat")
         updateActiveTask("plan ready — waiting for your OK")
         bossStatusLabel.text = "Plan is ready. Check it and confirm or cancel."
         notifyUser("Boss plan ready", "Check the plan in Boss chat.")
@@ -3050,6 +3196,15 @@ class MainActivity : Activity() {
             else makeJob(emp, task, tag = "worker", attachFile = true)
         }
         clearPendingFile()
+        managerReply = ""
+        if (jobs.isEmpty() && bossNeedsManager && managerReady()) {
+            appendBossMessage("system",
+                "Plan confirmed. Manager is making the final file.")
+            bossStatusLabel.text = "Manager is working..."
+            refreshBossActions()
+            sendToManager()
+            return
+        }
         if (jobs.isEmpty()) {
             updateActiveTask("failed — no ready worker in the plan",
                 terminal = true)
@@ -3063,8 +3218,11 @@ class MainActivity : Activity() {
         stopRequested = false
         bossStopRequested = false
         updateActiveTask("running — work assigned by Boss")
-        appendBossMessage("system", "Plan confirmed. Work sent to " +
-            jobs.size + " worker(s).")
+        appendBossMessage("system", "Plan confirmed. Raw work sent to " +
+            jobs.size + " worker(s)." +
+            if (bossNeedsManager) " Then Manager " +
+                (manager()?.name ?: "") + " will make one final file."
+            else "")
         bossStatusLabel.text = "Workers are working..."
         refreshBossActions()
         if (!enqueue(jobs)) {
@@ -3079,11 +3237,76 @@ class MainActivity : Activity() {
 
     private fun cancelBossPlan() {
         bossPendingPlan = null
+        bossNeedsManager = false
+        bossManagerTask = ""
+
         updateActiveTask("stopped — plan cancelled",
             "Plan cancelled. No work was sent.", terminal = true)
         appendBossMessage("system", "Plan cancelled. No work was sent.")
         bossStatusLabel.text = "Plan cancelled."
         refreshBossActions()
+    }
+
+    // Raw part Manager ko: edit/render/jod kar EK final file.
+    private fun sendToManager() {
+        val mgr = manager()
+        if (mgr == null || !managerReady()) {
+            flowStage = "none"
+            updateActiveTask("failed — Manager not ready", terminal = true)
+            appendBossMessage("boss",
+                "Manager is not ready, so the final file was not made. " +
+                    "Choose a Manager in Team, sign them in, resume " +
+                    "them, then tell me the work again. Worker replies " +
+                    "are in the Work tab.")
+            refreshBossActions()
+            return
+        }
+        val sb = StringBuilder()
+        sb.append("You are the MANAGER. You have the tools: ffmpeg, ")
+        sb.append("render, edit, make files. The BOSS planned this work ")
+        sb.append("and workers made the raw parts. Now edit/render/join ")
+        sb.append("all these parts and make ONE final file.\n\n")
+        sb.append("User's real order:\n").append(bossOrder).append("\n\n")
+        sb.append("Boss order for you (final assembly):\n")
+        sb.append(bossManagerTask).append("\n\n")
+        sb.append("Raw parts from workers (replies and file info):\n")
+        if (workerReplies.isEmpty()) {
+            sb.append("(no worker raw part — make everything yourself ")
+            sb.append("and give one final file.)\n")
+        }
+        for ((empId, reply) in workerReplies) {
+            val emp = employeeById(empId)
+            sb.append("\n--- ").append(emp?.name ?: "Worker")
+            if (emp != null && emp.role.isNotEmpty()) {
+                sb.append(" (").append(emp.role).append(")")
+            }
+            sb.append(" ---\n").append(reply.take(12000)).append("\n")
+        }
+        sb.append("\nMake the final file now. When done, reply with: ")
+        sb.append("final file name and path, what you edited/rendered, ")
+        sb.append("and anything missing. Give the actual file, not ")
+        sb.append("only an explanation.")
+        flowStage = "boss_manager"
+        stopRequested = false
+        updateActiveTask("running — Manager is making the final file")
+        bossStatusLabel.text = "Manager " + mgr.name +
+            " is editing/rendering the final file..."
+        pendingFileName = bossFileName
+        pendingFileMime = bossFileMime
+        pendingFileB64 = bossFileB64
+        val job = makeJob(mgr, sb.toString(), tag = "manager",
+            attachFile = true)
+        clearPendingFile()
+        refreshBossActions()
+        if (!enqueue(listOf(job))) {
+            flowStage = "none"
+            updateActiveTask("failed — Manager work not sent",
+                terminal = true)
+            appendBossMessage("boss",
+                "Manager work could not be sent. Let running work " +
+                    "finish, then tell me the work again.")
+            refreshBossActions()
+        }
     }
 
     private fun bossFinalJoin() {
@@ -3100,7 +3323,7 @@ class MainActivity : Activity() {
             refreshBossActions()
             return
         }
-        if (workerReplies.isEmpty()) {
+        if (workerReplies.isEmpty() && managerReply.isEmpty()) {
             flowStage = "none"
             updateActiveTask("failed — no worker reply received",
                 terminal = true)
@@ -3115,7 +3338,11 @@ class MainActivity : Activity() {
             "the final answer..."
         refreshBossActions()
         val sb = StringBuilder()
-        sb.append("You are the BOSS. The user's real order was:\n\n")
+        sb.append("You are the BOSS — only the brain, no tools, no ")
+        sb.append("ffmpeg. You did not make or join anything yourself; ")
+        sb.append("workers made raw parts and the Manager made the ")
+        sb.append("final file. Check everything and give the final ")
+        sb.append("account. The user's real order was:\n\n")
         sb.append(bossOrder).append("\n\nWorkers' replies:\n")
         for ((empId, reply) in workerReplies) {
             val emp = employeeById(empId)
@@ -3125,11 +3352,18 @@ class MainActivity : Activity() {
             }
             sb.append(" ---\n").append(reply.take(12000)).append("\n")
         }
-        sb.append("\nJoin the final answer clearly in one place, in the " +
-            "same language as the order. If a worker failed, complete " +
-            "that part yourself if you can, or clearly say it was not " +
-            "done. At the end give a short account: who did what. " +
-            "Reply with the final answer only, no JSON.")
+        if (managerReply.isNotEmpty()) {
+            sb.append("\nManager (").append(manager()?.name ?: "Manager")
+            sb.append(") final assembly reply and file info:\n")
+            sb.append(managerReply.take(12000)).append("\n")
+        }
+        sb.append("\nGive the final answer clearly in one place, in the " +
+            "same language as the order. If a final file was made, " +
+            "clearly write its name/path from the Manager reply. If a " +
+            "worker or Manager failed, clearly say that part was not " +
+            "done — do not claim you made it. At the end give a short " +
+            "account: who did what (workers raw parts, Manager final " +
+            "file). Reply with the final answer only, no JSON.")
         val prompt = sb.toString()
         Thread {
             val result = geminiCall(prompt)
@@ -3167,11 +3401,13 @@ class MainActivity : Activity() {
                     notifyUser("Work completed",
                         "Boss final answer is ready in Boss chat.")
                 } else {
-                    val joined = workerReplies.entries
+                    val joined = (workerReplies.entries
                         .joinToString("\n\n") { (id, r) ->
                             (employeeById(id)?.name ?: "Worker") +
                                 "'s reply:\n" + r
-                        }
+                        }) +
+                        if (managerReply.isEmpty()) ""
+                        else "\n\nManager final assembly:\n" + managerReply
                     finalReplyText = joined
                     updateActiveTask("done — some part failed", joined,
                         terminal = true)
@@ -4275,6 +4511,10 @@ class MainActivity : Activity() {
                         workerReplies[emp.id] = lastOutcomeReply +
                             if (filesText.isEmpty()) "" else "\n\n" + filesText
                     }
+                    if (job?.tag == "manager") {
+                        managerReply = lastOutcomeReply +
+                            if (filesText.isEmpty()) "" else "\n\n" + filesText
+                    }
                     val block = when (job?.tag) {
                         "master_plan" -> emp.name +
                             " (Master) was making the plan — plan is below."
@@ -4357,6 +4597,9 @@ class MainActivity : Activity() {
                     workerReplies[emp.id] = "Failed — " +
                         obj.optString("message")
                 }
+                if (job?.tag == "manager") {
+                    managerReply = "Failed — " + obj.optString("message")
+                }
                 finishCurrent(emp, emp.name + " — failed\n" +
                     if (step == "probe" && !authFail)
                         "Could not reach Muse. Try again."
@@ -4383,6 +4626,7 @@ class MainActivity : Activity() {
                 currentJobCounted = true
             }
             if (job?.tag == "worker") workerReplies[emp.id] = "Failed — reply not understood"
+            if (job?.tag == "manager") managerReply = "Failed — reply not understood"
             finishCurrent(emp, emp.name + " — reply not understood. Send again.")
         }
     }
@@ -4467,6 +4711,12 @@ class MainActivity : Activity() {
         currentJob = null
         if (finishedJob?.tag != "approval_check" && blockText.isNotEmpty()) {
             setBlock(emp.id, blockText)
+        }
+        if (flowStage == "boss_manager" && finishedJob?.tag == "manager" &&
+            blockText.isNotEmpty()) {
+            appendBossMessage("system", "Manager " + emp.name +
+                if (blockText.contains("failed")) " could not finish."
+                else " finished the final file.")
         }
         if (flowStage == "boss_working" && finishedJob?.tag == "worker" &&
             blockText.isNotEmpty()) {
@@ -4773,7 +5023,19 @@ class MainActivity : Activity() {
             return
         }
         when (flowStage) {
-            "boss_working" -> bossFinalJoin()
+            "boss_working" -> {
+                if (bossNeedsManager && !bossStopRequested &&
+                    !stopRequested && workerReplies.isNotEmpty()) {
+                    appendBossMessage("system",
+                        "Raw parts ready. Sending to Manager " +
+                            (manager()?.name ?: "") +
+                            " for final assembly.")
+                    sendToManager()
+                } else {
+                    bossFinalJoin()
+                }
+            }
+            "boss_manager" -> bossFinalJoin()
             "planning" -> {
                 flowStage = "none"
                 val master = employeeById(masterId)
@@ -6118,6 +6380,7 @@ class MainActivity : Activity() {
         private const val KEY_GEMINI_LIMIT_PREFIX = "gemini_limit_"
         private const val KEY_GEMINI_MODEL = "gemini_last_model"
         private const val KEY_BOSS_CHAT = "boss_chat_v1"
+        private const val KEY_MANAGER = "manager_id"
         private const val KEYSTORE_ALIAS = "muse_team_gemini_keys"
         private val GEMINI_MODELS = listOf(
             "gemini-3.8-flash", "gemini-3.6-flash",
@@ -6136,13 +6399,24 @@ class MainActivity : Activity() {
 
 
         private const val GUIDE_TEXT =
-            "BOSS FLOW (5 STEPS)\n" +
-            "1) Tap BOSS at the top of Team and tell the Boss your work " +
-            "(you can attach a file). 2) Boss makes a plan. 3) Tap " +
-            "\"Send plan to workers\". 4) Workers do the work, progress " +
-            "shows in the chat. 5) The final answer comes in the same " +
-            "Boss chat — copy or share it from there. Normal questions " +
-            "get a direct Boss answer, no plan.\n\n" +
+            "BOSS, MANAGER, WORKERS\n" +
+            "BOSS (Gemini) is only the brain: plan, order, check. The " +
+            "Boss has no ffmpeg or tools and cannot make or join files. " +
+            "WORKERS make raw parts (script, voice, image, scene). " +
+            "MANAGER is one Muse worker you choose (Team, tap worker, " +
+            "\"Make Manager\") — the Manager has the tools, all raw " +
+            "parts go to the Manager, who edits/renders/joins them " +
+            "into ONE final file.\n\n" +
+            "WORKFLOW\n" +
+            "1) Tap BOSS and tell your work (attach a file if needed). " +
+            "2) Boss makes a plan — worker raw parts plus a separate " +
+            "MANAGER final-assembly step. 3) Tap \"Send plan to " +
+            "workers\". 4) Workers make raw parts. 5) Raw parts go to " +
+            "the Manager: \"edit/render all these parts and make one " +
+            "final file\". 6) Boss checks and gives the final answer " +
+            "and account in the same chat. If no Manager is chosen, " +
+            "file work will not start until you choose one. Normal " +
+            "questions get a direct Boss answer, no plan.\n\n" +
             "API KEYS\n" +
             "Settings has one API Keys button. Inside are 10 Gemini key " +
             "slots — add one key from each mail. Get a free key from " +

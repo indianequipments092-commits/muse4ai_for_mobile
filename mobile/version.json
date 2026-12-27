@@ -1,6 +1,6 @@
 {
-  "versionCode": 11,
-  "versionName": "1.1-boss",
+  "versionCode": 12,
+  "versionName": "1.2-manager",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss update: BOSS (Gemini) card at the top of Team, Boss chat with plan confirm, workers do the work and the final answer comes in the same chat. Settings has one API Keys button with 10 Gemini key slots, best model first with auto switch. Work screen is now only the task list. Sign-ins, employees, theme and history stay."
+  "note": "Boss + Manager workflow: Boss (Gemini) is only the brain with no ffmpeg/tools, workers make raw parts, and the Manager you choose in Team edits/renders/joins all parts into one final file. Plan preview shows the Manager step separately. Sign-ins, employees, keys, theme and history stay."
 }

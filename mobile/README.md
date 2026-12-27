@@ -1,11 +1,22 @@
-# Muse Team (1.1-boss)
+# Muse Team (1.2-manager)
 
-A mobile app like Muse4AI: a **BOSS (Gemini)** at the top of the Team
-tab, Muse accounts below as workers. Tell the Boss your work in Boss
-chat; the Boss makes a plan, you confirm it, workers do their parts,
-and the final answer comes back in the same Boss chat.
+A mobile app like Muse4AI with three roles:
 
-## What is new in 1.1-boss
+- **BOSS (Gemini):** only the brain — plan, order, check. No ffmpeg,
+  no tools; the Boss cannot make, edit, render or join files.
+- **WORKERS (Muse accounts):** make raw parts (script, voice, image,
+  scene, frames).
+- **MANAGER (one Muse account you choose):** has the tools
+  (ffmpeg, render, edit). All raw parts go to the Manager, who
+  edits/renders/joins them into **one final file**.
+
+Workflow: tell the Boss your work in Boss chat, Boss makes a plan
+(worker raw parts + a separate Manager final-assembly step), you
+confirm, workers make raw parts, the Manager makes one final file,
+and the Boss checks it and gives the final answer/account in the
+same chat.
+
+## What is new in 1.2-manager (includes 1.1-boss)
 
 - **BOSS card at the top of Team** (premium crown icon): status
   Ready/No key, model name, and how many of the 10 keys are ready.
@@ -53,21 +64,25 @@ and the final answer comes back in the same Boss chat.
 2. **Workers:** Team → Add worker (one Muse account each, separate
    sign-ins, accounts never mix), then sign them in. Signed-in
    workers show **Open**; not signed in shows **Sign in**.
-3. **Boss flow (5 steps):** tap BOSS, tell the Boss your work
-   (attach a file if needed), Boss makes a plan, tap
-   **Send plan to workers**, workers do the work, and the final
-   answer comes in the same Boss chat.
-4. **Work:** the task list only — tap any work for detail,
+3. **Choose a Manager:** Team → tap a worker → **Make Manager**
+   (Manager badge shows on the card; only one Manager). File work
+   will not start until a ready Manager is chosen.
+4. **Workflow:** tap BOSS, tell the Boss your work (attach a file
+   if needed), Boss makes a plan with a separate MANAGER step, tap
+   **Send plan to workers**, workers make raw parts, raw parts go
+   to the Manager ("edit/render all these parts and make one final
+   file"), then the Boss checks and gives the final answer.
+5. **Work:** the task list only — tap any work for detail,
    follow-up or Run again. Batch (one order per line, max 100) and
    Library (search/filter/star) are in closed sections.
-5. **Approval:** all workers in one list. Check approvals, then
+6. **Approval:** all workers in one list. Check approvals, then
    Open page and tap Allow yourself on the worker's Muse page.
    The app cannot tap Allow for you.
-6. **Worker page:** Identity (role/handle/note), real Muse profile
+7. **Worker page:** Identity (role/handle/note), real Muse profile
    files (Identity/Soul/Memory/Skills, read and save with read-back
    check), backup ZIP export/import (never contains sign-in,
    password or API keys), pause/resume, remove.
-7. **Settings:** API Keys, theme picker, update check, guide,
+8. **Settings:** API Keys, theme picker, update check, guide,
    notifications and clear history in More.
 
 The app never asks for or stores passwords. Sign-in happens only on
