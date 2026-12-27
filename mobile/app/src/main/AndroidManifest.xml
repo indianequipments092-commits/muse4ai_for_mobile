@@ -4,10 +4,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Automatic update: download hua APK install karne ke liye -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Kaam pura/fail/ruka ki khabar ke liye -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
-        android:label="Muse4AI Mobile"
+        android:label="Muse Team"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity

@@ -1,6 +1,11 @@
 package com.muse4ai.mobiletest
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -8,6 +13,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
@@ -22,7 +28,9 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -44,16 +52,26 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
+ * Step 6 (0.9-sab): type (Chat/Image/Video), batch, library, asal Muse
+ * profile file (Identity/Soul/Memory/Skills), backup ZIP, handle/avatar,
+ * pause/resume, ginati, notification, onboarding, icon/naam "Muse Team".
+ * UI saaf rakha hai: har screen ek main kaam, baaki band hisso/sub-tab me.
  * Design 7 "Minimal Saada" (user ne 10 HTML design me se 7 chuna):
  * saaf halka background, safed card patli border ke saath, ek shaant
  * hara accent rang, bade saaf akshar, vector icon, kam sajawat.
@@ -95,7 +113,10 @@ class MainActivity : Activity() {
         var sessionId: String? = null,
         var status: String = STATUS_UNKNOWN,
         var role: String = "",
-        var note: String = ""
+        var note: String = "",
+        // Step 6 naye field; purane data me nahi hain, load par default.
+        var handle: String = "",
+        var paused: Boolean = false
     )
 
     private data class TaskRecord(
@@ -110,15 +131,21 @@ class MainActivity : Activity() {
         // load karte time default milta hai — purana data nahi udta.
         var empId: String = "",
         var choices: List<String> = emptyList(),
-        var code: String = ""
+        var code: String = "",
+        // Step 6 naye field; purani history me default milta hai.
+        var orderType: String = "Chat",
+        var favorite: Boolean = false,
+        var filesText: String = ""
     )
 
-    // tag: direct / probe / approval_check / master_plan / worker / master_final
+    // tag: direct / probe / approval_check / master_plan / worker /
+    // master_final / batch / profile_read / profile_write / profile_list
     private data class Job(
         val employeeId: String, val order: String,
         val probeOnly: Boolean, val tag: String = "direct",
         val fileName: String = "", val fileMime: String = "",
-        val fileB64: String = ""
+        val fileB64: String = "",
+        val profilePath: String = "", val profileContent: String = ""
     )
 
     private val employees = mutableListOf<Employee>()
@@ -181,6 +208,56 @@ class MainActivity : Activity() {
     private lateinit var taskChoiceContainer: LinearLayout
     private lateinit var choiceContainer: LinearLayout
     private var openTaskId: String? = null
+    // Step 6 state
+    private var selectedOrderType = "Chat"
+    private val orderTypeButtons = LinkedHashMap<String, Button>()
+    private var libraryFilter = "Sab"
+    private val libraryButtons = LinkedHashMap<String, Button>()
+    private lateinit var librarySearchInput: EditText
+    private lateinit var orderSection: LinearLayout
+    private lateinit var batchSection: LinearLayout
+    private lateinit var librarySection: LinearLayout
+    private val kaamSubButtons = LinkedHashMap<String, Button>()
+    private var kaamSubTab = "order"
+    private lateinit var batchInput: EditText
+    private lateinit var batchCheckLabel: TextView
+    private lateinit var batchLabel: TextView
+    private lateinit var batchFailedLabel: TextView
+    private lateinit var batchPauseButton: Button
+    private lateinit var batchRetryButton: Button
+    private var batchTarget = "selected"
+    private val batchTargetButtons = LinkedHashMap<String, Button>()
+    private var batchRunning = false
+    private var batchPaused = false
+    private var batchLines = mutableListOf<String>()
+    private var batchIndex = 0
+    private var batchDoneCount = 0
+    private var batchOkCount = 0
+    private var batchSkippedPaused = 0
+    private val batchFailedLines = mutableListOf<String>()
+    private var masterOrderType = "Chat"
+    private lateinit var detailAvatar: TextView
+    private lateinit var detailHandleInput: EditText
+    private lateinit var detailPauseButton: Button
+    private lateinit var detailProfileStatus: TextView
+    private lateinit var detailProfileInput: EditText
+    private lateinit var detailProfilePathLabel: TextView
+    private lateinit var detailSkillInput: EditText
+    private lateinit var detailSkillsContainer: LinearLayout
+    private var detailProfilePath = "IDENTITY.md"
+    private val profileFileButtons = LinkedHashMap<String, Button>()
+    private var pendingBackupBytes: ByteArray? = null
+    private lateinit var notifToggleButton: Button
+    private lateinit var onboardingContainer: LinearLayout
+    private lateinit var onboardingTitle: TextView
+    private lateinit var onboardingBody: TextView
+    private lateinit var onboardingNextButton: Button
+    private var onboardingStep = 0
+    private var suppressDrainStatus = false
+    private lateinit var setupGuideContainer: LinearLayout
+    private lateinit var detailMainButton: Button
+    private lateinit var detailCheckButton: Button
+    private var signInOpenMode = false
 
     private val queue = ArrayDeque<Job>()
     private var busy = false
@@ -240,6 +317,7 @@ class MainActivity : Activity() {
                 View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         loadEmployees()
         loadTasks()
+        createNotificationChannel()
         buildUi()
         refreshList()
         refreshApprovalList()
@@ -253,10 +331,12 @@ class MainActivity : Activity() {
         }
         if (!multiProfileSupported) {
             statusView.text = statusView.text.toString() +
-                "\nDhyaan do: is phone ka WebView alag-alag profile nahi deta, " +
-                "isliye dusra employee nahi judega. WebView update karke dekho."
+                "\nDhyaan do: is phone par dusra account alag nahi rakha ja " +
+                "sakta, isliye dusra employee nahi judega. Phone ka browser " +
+                "hissa (Android System WebView) update karke dekho."
         }
         checkForUpdate(manual = false)
+        maybeShowOnboarding()
     }
 
     // ---------- UI ----------
@@ -393,6 +473,243 @@ class MainActivity : Activity() {
             setPadding(0, dp(22), 0, dp(8))
         }
 
+
+    // ---------- Step 6 saaf UI helper ----------
+
+    // Band-khulne wala hissa: title tap = andar dikhe/chhupe.
+    // Roz na dabne wali cheezein yahi chhupi rehti hain.
+    private fun collapsible(parent: LinearLayout, title: String): LinearLayout {
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+        }
+        val head = button("▸  " + title, track = false) {
+            val open = inner.visibility != View.VISIBLE
+            inner.visibility = if (open) View.VISIBLE else View.GONE
+        }
+        head.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        head.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        head.setTextColor(colAccent)
+        // Title ka nishan khulne par badle: dusra listener nahi, wahi
+        // button apna text khud badalta hai.
+        head.setOnClickListener {
+            val open = inner.visibility != View.VISIBLE
+            inner.visibility = if (open) View.VISIBLE else View.GONE
+            head.text = (if (open) "▾  " else "▸  ") + title
+        }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(14)
+        parent.addView(head, lp)
+        parent.addView(inner)
+        return inner
+    }
+
+    // Chhota segmented chunav (Type, sub-tab, filter, batch target).
+    private fun segmented(
+        options: List<Pair<String, String>>,
+        buttons: LinkedHashMap<String, Button>,
+        current: () -> String,
+        onSelect: (String) -> Unit
+    ): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.clear()
+        for ((i, opt) in options.withIndex()) {
+            val b = button(opt.second, track = false) {
+                onSelect(opt.first)
+                refreshSegmented(buttons, current())
+            }
+            b.textSize = 14f
+            b.minHeight = dp(46)
+            buttons[opt.first] = b
+            val lp = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            if (i > 0) lp.leftMargin = dp(8)
+            lp.topMargin = dp(6)
+            lp.bottomMargin = dp(6)
+            box.addView(b, lp)
+        }
+        refreshSegmented(buttons, current())
+        return box
+    }
+
+    private fun refreshSegmented(buttons: LinkedHashMap<String, Button>, current: String) {
+        for ((value, b) in buttons) {
+            val active = value == current
+            b.setTypeface(b.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            b.setTextColor(if (active) Color.WHITE else colInk)
+            b.background = cardBackground(
+                if (active) colAccent else colCard,
+                if (active) colAccent else colBorder)
+        }
+    }
+
+    // Rang wala gol avatar: naam ka pehla akshar, rang employee ki id
+    // se pakka banta hai (naam badalne par bhi wahi rang).
+    private fun avatarView(emp: Employee, sizeDp: Int = 48): TextView {
+        val palette = listOf(
+            Color.rgb(47, 125, 107), Color.rgb(64, 110, 140),
+            Color.rgb(150, 100, 60), Color.rgb(110, 90, 150),
+            Color.rgb(160, 80, 90), Color.rgb(90, 130, 70),
+            Color.rgb(70, 100, 110), Color.rgb(140, 110, 50))
+        val idx = (emp.id.hashCode() and Int.MAX_VALUE) % palette.size
+        val letter = emp.name.trim().firstOrNull()?.uppercase() ?: "?"
+        return TextView(this).apply {
+            text = letter
+            textSize = if (sizeDp > 50) 24f else 19f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette[idx])
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
+    private fun handleText(emp: Employee): String =
+        if (emp.handle.isEmpty()) "" else "@" + emp.handle
+
+    // Type ki hidayat order ke aage judti hai. Chat = koi prefix nahi.
+    private fun typePrefix(type: String): String = when (type) {
+        "Image" -> "[Order type: Image] Image banao. Neeche diye order ke " +
+            "hisab se ek image banao aur file bhej do. Sirf text me " +
+            "samjhakar mat chhodo, asal image file banao.\n\nOrder: "
+        "Video" -> "[Order type: Video] Video banao. Neeche diye order ke " +
+            "hisab se ek video banao aur file bhej do. Sirf text me " +
+            "samjhakar mat chhodo, asal video file banao.\n\nOrder: "
+        else -> ""
+    }
+
+    private fun setOrderType(type: String) {
+        selectedOrderType = if (type in listOf("Chat", "Image", "Video")) type else "Chat"
+        refreshSegmented(orderTypeButtons, selectedOrderType)
+        if (::batchLabel.isInitialized) refreshBatchUi()
+    }
+
+    // Aaj ke kaam ginati history se (empId ya target naam match).
+    // Ye app ki ginati hai, Muse ka quota nahi.
+    private fun taskMatchesEmployee(task: TaskRecord, emp: Employee): Boolean {
+        if (task.empId.isNotEmpty() && task.empId == emp.id) return true
+        val parts = task.target.split(",").map { it.trim() }
+        return parts.any { it == emp.name || it.startsWith(emp.name + " (") }
+    }
+
+    private fun todayCount(emp: Employee): Int {
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val today = fmt.format(Date())
+        return tasks.count {
+            taskMatchesEmployee(it, emp) && fmt.format(Date(it.timeMs)) == today
+        }
+    }
+
+    private fun lastTaskText(emp: Employee): String {
+        val last = tasks.filter { taskMatchesEmployee(it, emp) }
+            .maxByOrNull { it.timeMs } ?: return "abhi koi kaam nahi"
+        val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+        return fmt.format(Date(last.timeMs))
+    }
+
+    private fun statsText(emp: Employee): String =
+        "Aaj ke kaam: " + todayCount(emp) +
+            "  •  Aakhri kaam: " + lastTaskText(emp) +
+            "\nYe app ki ginati hai, Muse ka quota nahi."
+
+    // ---------- Notification ----------
+
+    private fun notifOn(): Boolean =
+        getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_NOTIF_ON, true)
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+                as NotificationManager
+            manager.createNotificationChannel(NotificationChannel(
+                NOTIF_CHANNEL, "Kaam ki khabar",
+                NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Kaam pura, fail, ruka ya approval ruka lage to khabar"
+            })
+        } catch (e: Exception) {
+            // Channel na bane to app bina notification chalega.
+        }
+    }
+
+    private fun hasNotifPermission(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+
+    // Pehli baar Hinglish samjha kar ijazat maango. Mana kare to app
+    // waisa hi chalega, sirf notification nahi aayegi.
+    private fun askNotifPermission(force: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 33 || hasNotifPermission()) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (!force && prefs.getBoolean(KEY_NOTIF_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Notification ki ijazat dein?")
+            .setMessage("Kaam pura, fail ya ruka ho, ya approval ruka lage, " +
+                "to phone par khabar aa jayegi — app khula rakhna nahi padega. " +
+                "Mana kar do to bhi app waisa hi chalega, sirf khabar nahi aayegi.")
+            .setPositiveButton("Ijazat do") { _, _ ->
+                try {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_NOTIF)
+                } catch (e: Exception) {
+                    statusView.text = "Ijazat wala page nahi khula. Phone ki " +
+                        "Settings me is app ki notification on kar sakte ho."
+                }
+            }
+            .setNegativeButton("Abhi nahi", null)
+            .show()
+    }
+
+    private fun notifyUser(title: String, body: String) {
+        if (!notifOn()) return
+        if (!hasNotifPermission()) {
+            askNotifPermission()
+            return
+        }
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                this, 7001, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, NOTIF_CHANNEL)
+            } else {
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+                as NotificationManager
+            manager.notify((System.currentTimeMillis() % 100000).toInt(), notification)
+        } catch (e: Exception) {
+            // Notification fail ho to kaam par asar nahi.
+        }
+    }
+
+    private fun refreshNotifToggle() {
+        if (::notifToggleButton.isInitialized) {
+            notifToggleButton.text =
+                if (notifOn()) "Notification: ON (band karo)" else "Notification: OFF (chalu karo)"
+        }
+    }
+
     private fun tabPage(): Pair<ScrollView, LinearLayout> {
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -438,9 +755,8 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
-        // Step 5: Muse4AI ke sidebar jaisa neeche tab wala UI —
-        // Team / Kaam / Approval / Settings, har tab apni screen.
-        // Sign-in aur employee/task page upar full-screen khulte hain.
+        // Saaf UI: har screen ek main kaam, ek bada main button.
+        // Baaki cheezein chhoti, neeche ya band hisse me.
         val root = FrameLayout(this)
         val mainRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -450,7 +766,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(2))
         }
-        header.addView(label("Muse4AI Mobile", 24f, colInk).apply {
+        header.addView(label("Muse Team", 26f, colInk).apply {
             setTypeface(typeface, Typeface.BOLD)
         })
         statusView = label("")
@@ -461,48 +777,69 @@ class MainActivity : Activity() {
         mainRoot.addView(tabContent, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // ---- TEAM tab: employee card list + naya employee ----
+        // ---- TEAM tab: sirf card list + naya employee ----
         val (teamScroll, teamRoot) = tabPage()
-        teamRoot.addView(sectionTitle("Team — employee list"))
-        teamRoot.addView(label("Card par tap karo to employee ka page khulega: " +
-            "sign-in, master, role, note, order — sab wahi."))
+        teamRoot.addView(sectionTitle("Team"))
+        teamRoot.addView(label("Employee par tap karo, uska page khulega."))
         listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         teamRoot.addView(listContainer)
-        teamRoot.addView(sectionTitle("Naya employee jodo"))
-        nameInput = input("Naye employee ka naam, jese MH12", single = true)
+        teamRoot.addView(sectionTitle("Naya employee"))
+        nameInput = input("Naam likho, jese MH12", single = true)
         teamRoot.addView(nameInput)
         teamRoot.addView(row(button("Employee jodo", primary = true) { addEmployee() }))
         tabContent.addView(teamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["team"] = teamScroll
 
-        // ---- KAAM tab: order composer + plan + jawab + purane kaam ----
+        // ---- KAAM tab: Order | Batch | Library sub-tab ----
         val (kaamScroll, kaamRoot) = tabPage()
-        kaamRoot.addView(sectionTitle("Kaam — order do"))
+        kaamRoot.addView(sectionTitle("Kaam"))
+        kaamRoot.addView(segmented(
+            listOf("order" to "Order", "batch" to "Batch", "library" to "Library"),
+            kaamSubButtons, { kaamSubTab }) { showKaamSub(it) })
+
+        // Order hissa: setup guide (setup adhoora ho to) + bada dabba
+        // + ek bada main button. Baaki sab chhota/band hisse me.
+        orderSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        setupGuideContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground(colAccentSoft, Color.rgb(196, 220, 211))
+            setPadding(dp(16), dp(10), dp(16), dp(14))
+            visibility = View.GONE
+        }
+        orderSection.addView(setupGuideContainer)
         masterLabel = label("", 16f, colInk)
-        kaamRoot.addView(masterLabel)
+        orderSection.addView(masterLabel)
         orderInput = input("Order likho, jese: aaj ka kaam batao", minL = 3)
-        kaamRoot.addView(orderInput)
-        fileLabel = label("File: koi file nahi judi hai.")
-        kaamRoot.addView(fileLabel)
-        kaamRoot.addView(row(
-            button("File jodo", iconRes = R.drawable.ic_attach) { pickFile() },
-            button("File hatao") { clearPendingFile(manual = true) }
-        ))
-        kaamRoot.addView(row(
-            button("Master ko order do", primary = true,
-                iconRes = R.drawable.ic_send) { startMasterOrder() },
-            button("Roko", track = false,
-                iconRes = R.drawable.ic_stop) { stopFlow() }.also { stopButton = it }
-        ))
-        kaamRoot.addView(row(
+        orderInput.textSize = 17f
+        orderSection.addView(orderInput)
+        orderSection.addView(label("Type chuno:"))
+        orderSection.addView(segmented(
+            listOf("Chat" to "Chat", "Image" to "Image", "Video" to "Video"),
+            orderTypeButtons, { selectedOrderType }) { setOrderType(it) })
+        val masterButton = button("Master ko order do", primary = true,
+            iconRes = R.drawable.ic_send) { startMasterOrder() }
+        masterButton.textSize = 17f
+        masterButton.minHeight = dp(60)
+        orderSection.addView(row(masterButton))
+        orderSection.addView(row(
             button("Is employee ko bhejo") { sendToSelected() },
             button("Sabko bhejo") { sendToAll() }
         ))
-        kaamRoot.addView(label("Chuna hua employee Team tab ke card se badalta hai."))
+        val aurOption = collapsible(orderSection, "Aur option")
+        aurOption.addView(label("Chuna hua employee Team tab ke card se badalta hai."))
+        fileLabel = label("File: koi file nahi judi hai. (2 MB tak jud sakti hai)")
+        aurOption.addView(fileLabel)
+        aurOption.addView(row(
+            button("File jodo", iconRes = R.drawable.ic_attach) { pickFile() },
+            button("File hatao") { clearPendingFile(manual = true) }
+        ))
+        aurOption.addView(row(
+            button("Roko", track = false,
+                iconRes = R.drawable.ic_stop) { stopFlow() }.also { stopButton = it }
+        ))
 
-        // Plan preview: master ka plan yaha dikhta hai; user pakka kare
-        // tabhi subtask jate hain. Parse fail ho to fallback button dikhta hai.
+        // Plan preview
         planContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -517,19 +854,19 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
         }
         planContainer.addView(planView)
-        planContainer.addView(row(
-            button("Plan pakka, kaam baanto", primary = true) { confirmPlan() },
-            button("Plan radd karo") { cancelPlan() }
-        ))
+        val planOkButton = button("Plan pakka, kaam baanto", primary = true) { confirmPlan() }
+        planOkButton.textSize = 17f
+        planOkButton.minHeight = dp(60)
+        planContainer.addView(row(planOkButton))
+        planContainer.addView(row(button("Plan radd karo") { cancelPlan() }))
         fallbackButton = button("Sabko wahi order bhejo") { fallbackSendAll() }
         planContainer.addView(fallbackButton)
-        kaamRoot.addView(planContainer)
+        orderSection.addView(planContainer)
 
-        // Choice aaya ho to option button yaha dikhte hain.
         choiceContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        kaamRoot.addView(choiceContainer)
+        orderSection.addView(choiceContainer)
 
-        kaamRoot.addView(sectionTitle("Jawab"))
+        orderSection.addView(sectionTitle("Jawab"))
         resultView = TextView(this).apply {
             textSize = 16f
             setTextColor(colInk)
@@ -546,74 +883,138 @@ class MainActivity : Activity() {
                 false
             }
         }
-        kaamRoot.addView(resultScroll, LinearLayout.LayoutParams(
+        orderSection.addView(resultScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(260)))
-        kaamRoot.addView(row(
-            button("Final jawab copy karo",
-                iconRes = R.drawable.ic_copy) { copyFinal() },
-            button("Jawab copy karo",
-                iconRes = R.drawable.ic_copy) { copyResults() }
+        orderSection.addView(row(
+            button("Final copy", iconRes = R.drawable.ic_copy) { copyFinal() },
+            button("Jawab copy", iconRes = R.drawable.ic_copy) { copyResults() },
+            button("Share", iconRes = R.drawable.ic_share) { shareFinal() }
         ))
-        kaamRoot.addView(row(
-            button("Final share karo",
-                iconRes = R.drawable.ic_share) { shareFinal() },
-            button("Final .txt save karo") { saveFinalTxt() }
+        val jawabAur = collapsible(orderSection, "Jawab ke aur option")
+        jawabAur.addView(row(button("Final .txt save karo") { saveFinalTxt() }))
+        kaamRoot.addView(orderSection)
+
+        // Batch hissa
+        batchSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        batchSection.addView(label(
+            "Batch matlab: bahut saare order ek list me, ek-ek karke khud chalte hain."))
+        batchSection.addView(label(
+            "Har line me ek order likho. Zyada se zyada 100 order, " +
+                "har order 2000 akshar tak. Upar Order hisse me chuna type (Chat/Image/Video) lagega."))
+        batchInput = input("Har line me ek order", minL = 5)
+        batchSection.addView(batchInput)
+        batchSection.addView(row(
+            button("List wali file chuno (.txt/.csv)") { pickBatchFile() },
+            button("List check karo") { checkBatchList(showOnly = true) }
         ))
-        kaamRoot.addView(sectionTitle("Purane kaam"))
-        kaamRoot.addView(label("Tap karke task page kholo: final jawab, " +
-            "follow-up aur phir chalana wahi milega."))
+        batchCheckLabel = label("")
+        batchSection.addView(batchCheckLabel)
+        batchSection.addView(label("Order kis ko jayein?"))
+        batchSection.addView(segmented(
+            listOf("selected" to "Chuna employee",
+                "master" to "Master (seedha, plan bina)",
+                "all" to "Sabko"),
+            batchTargetButtons, { batchTarget }) { batchTarget = it })
+        val batchStartButton = button("Batch shuru karo", primary = true,
+            iconRes = R.drawable.ic_send) { startBatch() }
+        batchStartButton.textSize = 17f
+        batchStartButton.minHeight = dp(60)
+        batchSection.addView(row(batchStartButton))
+        batchPauseButton = button("Batch roko (pause)", track = false) { toggleBatchPause() }
+        batchSection.addView(row(
+            batchPauseButton,
+            button("Batch band karo", track = false,
+                iconRes = R.drawable.ic_stop) { stopBatchFromUi() }
+        ))
+        batchLabel = label("Batch abhi chalu nahi hai.")
+        batchSection.addView(batchLabel)
+        batchFailedLabel = label("")
+        batchSection.addView(batchFailedLabel)
+        batchRetryButton = button("Fail wale phir chalao", track = false) { retryFailedBatch() }
+        batchRetryButton.visibility = View.GONE
+        batchSection.addView(row(batchRetryButton))
+        kaamRoot.addView(batchSection)
+
+        // Library hissa
+        librarySection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        librarySection.addView(label(
+            "Library matlab: purane sab kaam ek jagah. Star wale upar rahenge."))
+        librarySearchInput = input("Purana kaam khojo", single = true)
+        librarySearchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { refreshHistory() }
+        })
+        librarySection.addView(librarySearchInput)
+        librarySection.addView(segmented(
+            listOf("Sab" to "Sab", "Chat" to "Chat",
+                "Image" to "Image", "Video" to "Video"),
+            libraryButtons, { libraryFilter }) {
+            libraryFilter = it
+            refreshHistory()
+        })
         historyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        kaamRoot.addView(historyContainer)
+        librarySection.addView(historyContainer)
+        kaamRoot.addView(librarySection)
+
         tabContent.addView(kaamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["kaam"] = kaamScroll
 
         // ---- APPROVAL tab ----
         val (approvalScroll, approvalRoot) = tabPage()
-        approvalRoot.addView(sectionTitle("Approval — sab employee ek jagah"))
+        approvalRoot.addView(sectionTitle("Approval"))
         approvalRoot.addView(label(
-            "Allow wala tap tumhara hi rahega, employee ke Muse page par. " +
-                "Pakka approval card hai ya nahi, ye page kholne par dikhega."))
-        approvalRoot.addView(row(
-            button("Approval check karo", primary = true) { queueApprovalCheck() }
-        ))
+            "Koi kaam Allow par ruka ho to yaha dikhega. Allow hamesha " +
+                "employee ke Muse page par tum khud dabaaoge."))
+        val approvalButton = button("Approval check karo", primary = true) {
+            queueApprovalCheck()
+        }
+        approvalButton.textSize = 17f
+        approvalButton.minHeight = dp(60)
+        approvalRoot.addView(row(approvalButton))
         approvalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         approvalRoot.addView(approvalContainer)
         tabContent.addView(approvalScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["approval"] = approvalScroll
 
-        // ---- SETTINGS tab ----
+        // ---- SETTINGS tab: chhoti saaf list ----
         val (settingsScroll, settingsRoot) = tabPage()
         settingsRoot.addView(sectionTitle("Settings"))
         settingsRoot.addView(label("Version: " + appVersionName() +
-            " (automatic update chalu hai — naya version aane par app khud batayega)"))
+            " — naya version aane par app khud batayega."))
         settingsRoot.addView(row(
             button("Update check karo", primary = true) { checkForUpdate(manual = true) }
         ))
+        notifToggleButton = button("", track = false) { toggleNotifications() }
+        settingsRoot.addView(row(notifToggleButton))
+        refreshNotifToggle()
         settingsRoot.addView(row(
+            button("Notification ki ijazat do", track = false) { askNotifPermission(force = true) }
+        ))
+        val guide = collapsible(settingsRoot, "Guide — app kaise chalaye")
+        guide.addView(label(GUIDE_TEXT, 15f, colInk))
+        val settingsAur = collapsible(settingsRoot, "Aur")
+        settingsAur.addView(row(
             button("History saaf karo") { confirmClearHistory() }
                 .also { it.setTextColor(colDanger) }
         ))
-        settingsRoot.addView(sectionTitle("Kaise istemal karein"))
-        settingsRoot.addView(label(
-            "1. Team tab me employee jodo, card tap karke uska sign-in karo.\n" +
-                "2. Ek employee ko Master (boss) banao.\n" +
-                "3. Kaam tab me bada order likh kar \"Master ko order do\" dabao.\n" +
-                "4. Master ka plan dekho, sahi lage to \"Plan pakka\" dabao.\n" +
-                "5. Final jawab sabse upar aayega; purane kaam neeche milenge.\n" +
-                "6. Approval tab me ruka kaam dekho, page khol kar Allow karo."))
-        settingsRoot.addView(sectionTitle("App ke baare me"))
-        settingsRoot.addView(label(
-            "Ye phone par Muse4AI jaisa app hai. Har employee ek alag Muse " +
-                "account hai, login alag-alag profile me rehta hai, account mix " +
-                "nahi hote. App password kabhi nahi maangta, kabhi store nahi karta. " +
-                "Master bhi ek signed-in Muse account hi hai — koi API key nahi."))
+        settingsAur.addView(label(
+            "Har employee ek alag Muse account hai. Login alag-alag rehta hai, " +
+                "account mix nahi hote. App password kabhi nahi maangta, " +
+                "kabhi save nahi karta. Master bhi ek login wala employee hi hai."))
         tabContent.addView(settingsScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["settings"] = settingsScroll
 
-        // ---- Neeche tab bar: safed, upar patli line, icon + naam ----
+        // ---- Neeche tab bar ----
         mainRoot.addView(View(this).apply { setBackgroundColor(colBorder) },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
@@ -651,7 +1052,7 @@ class MainActivity : Activity() {
         root.addView(mainRoot, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // ---- Employee page (full-screen overlay) ----
+        // ---- Employee page ----
         detailContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(16))
@@ -668,39 +1069,120 @@ class MainActivity : Activity() {
         }
         detailContainer.addView(detailScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val detailHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        detailAvatar = TextView(this)
+        detailHead.addView(detailAvatar)
         detailTitle = sectionTitle("Employee")
-        detailScrollInner.addView(detailTitle)
+        detailTitle.setPadding(dp(14), dp(10), 0, dp(2))
+        detailHead.addView(detailTitle)
+        detailScrollInner.addView(detailHead)
         detailInfo = label("")
         detailScrollInner.addView(detailInfo)
+        // Ek bada main button: login nahi to Sign-in, login hai to Open.
+        detailMainButton = button("Sign-in karo", primary = true) { detailMainAction() }
+        detailMainButton.textSize = 17f
+        detailMainButton.minHeight = dp(60)
+        detailScrollInner.addView(row(detailMainButton))
+        detailCheckButton = button("Login check karo") { queueProbe() }
         detailScrollInner.addView(row(
-            button("Sign-in karo", primary = true) { openSignIn() },
-            button("Login check") { queueProbe() }
-        ))
-        detailScrollInner.addView(row(
-            button("Master banao") { makeSelectedMaster() },
             button("Is employee ko order bhejo") {
                 showTab("kaam")
+                showKaamSub("order")
                 closeEmployeeDetail()
                 statusView.text = (selected()?.name ?: "Employee") +
                     " chuna hai. Order likh kar \"Is employee ko bhejo\" dabao."
-            }
+            },
+            detailCheckButton
         ))
-        detailScrollInner.addView(label("Role (jese Scriptwriter, khali = role hatao):"))
+
+        val pehchan = collapsible(detailScrollInner, "Pehchan (role, handle, note)")
+        pehchan.addView(label("Role (jese Scriptwriter, khali = role hatao):"))
         detailRoleInput = input(single = true)
-        detailScrollInner.addView(detailRoleInput)
-        detailScrollInner.addView(row(button("Role lagao") { setRoleSelected() }))
-        detailScrollInner.addView(label("Note/yaad (har order ke saath khud judegi):"))
+        pehchan.addView(detailRoleInput)
+        pehchan.addView(row(button("Role lagao") { setRoleSelected() }))
+        pehchan.addView(label("Handle (jese mh12, @ khud lagega, khali = hatao):"))
+        detailHandleInput = input(single = true)
+        pehchan.addView(detailHandleInput)
+        pehchan.addView(row(button("Handle lagao") { setHandleSelected() }))
+        pehchan.addView(label("Note/yaad (har order ke saath khud judegi):"))
         detailNoteInput = input(minL = 2)
-        detailScrollInner.addView(detailNoteInput)
-        detailScrollInner.addView(row(button("Note lagao") { setNoteSelected() }))
-        detailScrollInner.addView(label("Naam badlo:"))
+        pehchan.addView(detailNoteInput)
+        pehchan.addView(row(button("Note lagao") { setNoteSelected() }))
+        pehchan.addView(label("Naam badlo:"))
         detailNameInput = input(single = true)
-        detailScrollInner.addView(detailNameInput)
-        detailScrollInner.addView(row(
+        pehchan.addView(detailNameInput)
+        pehchan.addView(row(
             button("Naam badlo") { renameSelected() },
-            button("Nayi chat") { resetChat() }
+            button("Master banao") { makeSelectedMaster() }
         ))
-        detailScrollInner.addView(row(
+
+        val profileSection = collapsible(detailScrollInner, "Muse profile file")
+        profileSection.addView(label(
+            "Ye asal Muse profile file hai — wahi jo Muse apne baare me " +
+                "padhta hai. Badlav seedha Muse par save hoga."))
+        profileSection.addView(segmented(
+            listOf("IDENTITY.md" to "Identity", "SOUL.md" to "Soul",
+                "MEMORY.md" to "Memory"),
+            profileFileButtons, { detailProfilePath }) {
+            detailProfilePath = it
+            refreshProfilePathLabel()
+        })
+        detailProfilePathLabel = label("")
+        profileSection.addView(detailProfilePathLabel)
+        detailProfileInput = input("File ka text yaha aayega", minL = 6)
+        profileSection.addView(detailProfileInput)
+        profileSection.addView(row(
+            button("Muse se padho") { profileRead() },
+            button("Muse par save karo") { profileWrite() }
+        ))
+        profileSection.addView(label("Skills (Muse ki seekhi hui khaas baatein):"))
+        profileSection.addView(row(
+            button("Skills list Muse se lao") { profileListSkills() }
+        ))
+        detailSkillsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        profileSection.addView(detailSkillsContainer)
+        detailSkillInput = input("Skill ka naam", single = true)
+        profileSection.addView(detailSkillInput)
+        profileSection.addView(row(
+            button("Skill padho") { skillRead() },
+            button("Skill save karo") { skillWrite() }
+        ))
+        detailProfileStatus = label("")
+        profileSection.addView(detailProfileStatus)
+
+        val backupSection = collapsible(detailScrollInner, "Backup")
+        backupSection.addView(label(
+            "Backup me naam, handle, role, note, ruka-hua haal aur is " +
+                "employee ke purane kaam jayenge. Login, password ya " +
+                "sign-in bilkul nahi jayega."))
+        backupSection.addView(row(
+            button("Backup banao (ZIP save karo)") { startBackupSave() }
+        ))
+        backupSection.addView(row(
+            button("Backup se wapas lao") { pickBackupFile() }
+        ))
+        backupSection.addView(label(
+            "Backup se naya employee bane to uska sign-in dobara karna hoga."))
+
+        val detailAur = collapsible(detailScrollInner, "Aur")
+        detailAur.addView(row(
+            button("Dobara sign-in karo") { openSignIn() },
+            button("Login check karo") { queueProbe() }
+        ))
+        detailAur.addView(row(button("Nayi chat shuru karo") { resetChat() }))
+
+        val khatra = collapsible(detailScrollInner, "Khatra (roko / hatao)")
+        detailPauseButton = button("Employee roko (pause)") { togglePauseSelected() }
+        khatra.addView(row(detailPauseButton))
+        khatra.addView(label(
+            "Ruka hua employee ko order nahi jayega. Sabko/batch/master " +
+                "me woh chhod diya jayega."))
+        khatra.addView(row(
             button("Employee hatao") { confirmRemove() }
                 .also { it.setTextColor(colDanger) }
         ))
@@ -710,7 +1192,7 @@ class MainActivity : Activity() {
         root.addView(detailContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // ---- Task page (full-screen overlay) ----
+        // ---- Task page ----
         taskContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(16))
@@ -742,7 +1224,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         taskScrollInner.addView(taskChoiceContainer)
-        taskScrollInner.addView(label("Follow-up (usi employee/master ko jayega):"))
+        taskScrollInner.addView(label("Follow-up (usi employee ko jayega):"))
         taskFollowInput = input("Follow-up likho", minL = 2)
         taskScrollInner.addView(taskFollowInput)
         taskScrollInner.addView(row(
@@ -751,10 +1233,8 @@ class MainActivity : Activity() {
             button("Phir chalao") { runTaskAgain() }
         ))
         taskScrollInner.addView(row(
-            button("Final jawab copy karo",
-                iconRes = R.drawable.ic_copy) { copyTaskFinal() },
-            button("Final share karo",
-                iconRes = R.drawable.ic_share) { shareTaskFinal() }
+            button("Final copy karo", iconRes = R.drawable.ic_copy) { copyTaskFinal() },
+            button("Final share karo", iconRes = R.drawable.ic_share) { shareTaskFinal() }
         ))
         taskContainer.addView(button("Wapas jao", track = false) {
             closeTaskPage()
@@ -762,7 +1242,7 @@ class MainActivity : Activity() {
         root.addView(taskContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // ---- Sign-in screen (full-screen, waisa hi jaisa pehle) ----
+        // ---- Sign-in / Open screen ----
         signInContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(16))
@@ -780,18 +1260,229 @@ class MainActivity : Activity() {
         signInBackButton = button("Sign-in ho gaya, wapas jao",
             track = false, primary = true) { closeSignIn() }
         signInContainer.addView(signInBackButton)
-        // Sign-in WebView iske baad judta hai aur bachi hui poori
-        // screen leta hai (createWebView weight 1 deta hai).
         root.addView(signInContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Gateway wala WebView hamesha chhupa rahega: robots wala lamba
-        // text screen par kabhi nahi dikhega.
+        // ---- Pehli baar ki chhoti hidayat ----
+        onboardingContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(36), dp(24), dp(24))
+            setBackgroundColor(colBg)
+            visibility = View.GONE
+        }
+        onboardingTitle = label("", 26f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        onboardingContainer.addView(onboardingTitle)
+        onboardingBody = label("", 17f, colInk)
+        onboardingContainer.addView(onboardingBody)
+        onboardingNextButton = button("Aage", track = false, primary = true) {
+            nextOnboarding()
+        }
+        onboardingNextButton.textSize = 17f
+        onboardingNextButton.minHeight = dp(60)
+        onboardingContainer.addView(row(onboardingNextButton))
+        onboardingContainer.addView(row(
+            button("Chhodo, seedha app kholo", track = false) { finishOnboarding() }
+        ))
+        root.addView(onboardingContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
         hiddenHolder = FrameLayout(this).apply { visibility = View.INVISIBLE }
         root.addView(hiddenHolder, FrameLayout.LayoutParams(dp(2), dp(2)))
 
         setContentView(root)
+        showKaamSub("order")
         showTab(currentTab)
+        refreshSetupGuide()
+    }
+
+    private fun showKaamSub(sub: String) {
+        kaamSubTab = sub
+        if (::orderSection.isInitialized) {
+            orderSection.visibility = if (sub == "order") View.VISIBLE else View.GONE
+            batchSection.visibility = if (sub == "batch") View.VISIBLE else View.GONE
+            librarySection.visibility = if (sub == "library") View.VISIBLE else View.GONE
+        }
+        refreshSegmented(kaamSubButtons, kaamSubTab)
+        if (sub == "library") refreshHistory()
+        if (sub == "batch") refreshBatchUi()
+    }
+
+    // Setup guide: jo ho gaya tick, agla step bada button, baaki halka.
+    // Setup pura ho jaye to guide gayab — seedha order wala screen.
+    private fun refreshSetupGuide() {
+        if (!::setupGuideContainer.isInitialized) return
+        val master = employeeById(masterId)
+        val anyLogin = employees.any { it.status == STATUS_LOGIN_HAI }
+        val masterReady = master != null && master.status == STATUS_LOGIN_HAI &&
+            !master.paused && workersOf(master).isNotEmpty()
+        if (employees.isNotEmpty() && anyLogin && masterReady) {
+            setupGuideContainer.visibility = View.GONE
+            return
+        }
+        setupGuideContainer.visibility = View.VISIBLE
+        setupGuideContainer.removeAllViews()
+        setupGuideContainer.addView(label("Shuru karne ke step:", 17f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(4), 0, dp(2))
+        })
+        fun stepLine(done: Boolean, text: String) {
+            setupGuideContainer.addView(label(
+                (if (done) "✓ ho gaya — " else "○ baki — ") + text,
+                15f, if (done) colAccent else colInk).apply {
+                setPadding(0, dp(1), 0, dp(1))
+            })
+        }
+        stepLine(employees.isNotEmpty(), "1) Employee jodo")
+        stepLine(anyLogin, "2) Sign-in karo")
+        stepLine(masterReady, "3) Master chuno (boss) aur ek worker rakho")
+        stepLine(false, "4) Order do")
+        val nextText: String
+        val nextAction: () -> Unit
+        when {
+            employees.isEmpty() -> {
+                nextText = "Pehla employee jodo"
+                nextAction = {
+                    showTab("team")
+                    nameInput.requestFocus()
+                }
+            }
+            !anyLogin -> {
+                val emp = selected() ?: employees.first()
+                nextText = emp.name + " ka sign-in karo"
+                nextAction = {
+                    selectedId = emp.id
+                    saveEmployees()
+                    openSignIn()
+                }
+            }
+            master == null || master.status != STATUS_LOGIN_HAI -> {
+                val emp = employees.firstOrNull { it.status == STATUS_LOGIN_HAI }
+                if (emp != null) {
+                    nextText = emp.name + " ko Master banao"
+                    nextAction = {
+                        masterId = emp.id
+                        selectedId = emp.id
+                        saveEmployees()
+                        refreshList()
+                        statusView.text = emp.name + " Master ban gaya."
+                    }
+                } else {
+                    nextText = "Sign-in karo"
+                    nextAction = { showTab("team") }
+                }
+            }
+            master.paused -> {
+                nextText = "Master " + master.name + " ruka hai — page kholo"
+                nextAction = { openEmployeeDetail(master) }
+            }
+            employees.size < 2 -> {
+                nextText = "Dusra employee jodo (worker)"
+                nextAction = {
+                    showTab("team")
+                    nameInput.requestFocus()
+                    statusView.text = "Worker ka naam likh kar \"Employee jodo\" dabao, " +
+                        "phir uska sign-in karo. Tab Master kaam baant payega."
+                }
+            }
+            else -> {
+                val worker = employees.firstOrNull {
+                    it.id != master.id && it.status != STATUS_LOGIN_HAI
+                }
+                val pausedWorker = employees.firstOrNull {
+                    it.id != master.id && it.paused
+                }
+                when {
+                    worker != null -> {
+                        nextText = worker.name + " (worker) ka sign-in karo"
+                        nextAction = {
+                            selectedId = worker.id
+                            saveEmployees()
+                            openSignIn()
+                        }
+                    }
+                    pausedWorker != null -> {
+                        nextText = pausedWorker.name + " ruka hai — page kholo"
+                        nextAction = { openEmployeeDetail(pausedWorker) }
+                    }
+                    else -> {
+                        nextText = "Team dekho"
+                        nextAction = { showTab("team") }
+                    }
+                }
+            }
+        }
+        val nextButton = button(nextText, track = false, primary = true) { nextAction() }
+        nextButton.textSize = 17f
+        nextButton.minHeight = dp(58)
+        setupGuideContainer.addView(row(nextButton))
+    }
+
+    // ---------- Onboarding (pehli baar, chhota) ----------
+
+    private fun maybeShowOnboarding() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_ONBOARDING_DONE, false)) return
+        onboardingStep = 0
+        showOnboardingStep()
+        onboardingContainer.visibility = View.VISIBLE
+    }
+
+    private fun showOnboardingStep() {
+        val steps = listOf(
+            "Muse Team me swagat hai" to
+                "Yaha tum apni Muse team ko order doge. Ek employee matlab " +
+                "ek Muse account. Pehle employee jodo, phir uska sign-in karo.",
+            "Master boss hoga" to
+                "Ek employee ko Master (boss) banao. Bada order Master ko do — " +
+                "woh kaam baant kar final jawab jod dega.",
+            "Order dena aasan hai" to
+                "Kaam tab me order likho, type chuno (Chat/Image/Video), " +
+                "\"Master ko order do\" dabao. Plan dekho, pakka karo, " +
+                "final jawab sabse upar milega.",
+            "Bas, shuru karo" to
+                "Upar step-guide batayegi agla step kya hai. Jo ho jayega " +
+                "woh tick ho jayega. Chalo, pehle step par chalte hain."
+        )
+        val step = steps[onboardingStep.coerceIn(0, steps.size - 1)]
+        onboardingTitle.text = step.first
+        onboardingBody.text = step.second +
+            "\n\n(" + (onboardingStep + 1) + " / " + steps.size + ")"
+        onboardingNextButton.text =
+            if (onboardingStep >= steps.size - 1) "Shuru karo" else "Aage"
+    }
+
+    private fun nextOnboarding() {
+        if (onboardingStep >= 3) {
+            finishOnboarding()
+            return
+        }
+        onboardingStep++
+        showOnboardingStep()
+    }
+
+    private fun finishOnboarding() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_ONBOARDING_DONE, true).apply()
+        onboardingContainer.visibility = View.GONE
+        showTab("kaam")
+        showKaamSub("order")
+        refreshSetupGuide()
+        statusView.text = "Upar wale step-guide se agla step dabao."
+    }
+
+    private fun toggleNotifications() {
+        val now = !notifOn()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_NOTIF_ON, now).apply()
+        refreshNotifToggle()
+        statusView.text = if (now) {
+            askNotifPermission(force = true)
+            "Notification chalu hai."
+        } else {
+            "Notification band hai. Kaam waisa hi chalega."
+        }
     }
 
     private fun appVersionName(): String = try {
@@ -806,21 +1497,66 @@ class MainActivity : Activity() {
         selectedId = emp.id
         saveEmployees()
         refreshList()
+        // Avatar dobara banao taaki rang/akshar sahi rahe.
+        val head = detailAvatar.parent as? LinearLayout
+        if (head != null) {
+            val idx = head.indexOfChild(detailAvatar)
+            head.removeView(detailAvatar)
+            detailAvatar = avatarView(emp, 56)
+            head.addView(detailAvatar, idx)
+        }
         detailTitle.setCompoundDrawables(
             if (emp.id == masterId) icon(R.drawable.ic_star, colAccent, 20) else null,
             null, null, null)
         detailTitle.compoundDrawablePadding = dp(8)
         detailTitle.text = emp.name +
             if (emp.id == masterId) " (Master)" else ""
-        detailInfo.text = "Login haal: " + statusText(emp) +
-            "\nRole: " + if (emp.role.isEmpty()) "(koi role nahi)" else emp.role +
-            "\nNote: " + if (emp.note.isEmpty()) "(koi note nahi)" else emp.note +
-            "\nChat: " + if (emp.sessionId.isNullOrEmpty()) "abhi koi chat nahi"
-            else "purani chat chal rahi hai"
+        val handleLine = if (emp.handle.isEmpty()) "" else handleText(emp) + "\n"
+        detailInfo.text = handleLine +
+            "Login: " + statusText(emp) +
+            (if (emp.paused) "\nRuka hua hai — order nahi jayega." else "") +
+            "\n" + statsText(emp)
+        // Niyam: login hai to Sign-in button nahi, Open button.
+        // Login nahi to bada Sign-in. Haal pakka nahi to Open +
+        // Login check saath me.
+        when (emp.status) {
+            STATUS_LOGIN_HAI -> {
+                detailMainButton.text = "Open karo"
+                detailCheckButton.visibility = View.GONE
+            }
+            STATUS_LOGIN_NAHI -> {
+                detailMainButton.text = "Sign-in karo"
+                detailCheckButton.visibility = View.GONE
+            }
+            else -> {
+                detailMainButton.text = "Open karo"
+                detailCheckButton.visibility = View.VISIBLE
+            }
+        }
+        detailPauseButton.text =
+            if (emp.paused) "Employee phir chalu karo" else "Employee roko (pause)"
         detailRoleInput.setText(emp.role)
+        detailHandleInput.setText(emp.handle)
         detailNoteInput.setText(emp.note)
         detailNameInput.setText(emp.name)
+        refreshProfilePathLabel()
         detailContainer.visibility = View.VISIBLE
+    }
+
+    private fun detailMainAction() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle employee chuno."
+            return
+        }
+        if (emp.status == STATUS_LOGIN_NAHI) openSignIn()
+        else openEmployeePage(emp, approvalMode = false, openMode = true)
+    }
+
+    private fun refreshProfilePathLabel() {
+        if (::detailProfilePathLabel.isInitialized) {
+            detailProfilePathLabel.text = "Abhi wali file: " + detailProfilePath
+            refreshSegmented(profileFileButtons, detailProfilePath)
+        }
     }
 
     private fun closeEmployeeDetail() {
@@ -835,11 +1571,13 @@ class MainActivity : Activity() {
         taskTitle.text = (if (task.code.isNotEmpty()) task.code + " • " else "") +
             task.kind
         taskBody.text = "Time: " + fmt.format(Date(task.timeMs)) +
+            "\nType: " + task.orderType +
             "\nKis ko: " + task.target +
             "\nStatus: " + task.status +
             "\n\nOrder:\n" + task.order +
             "\n\nFinal jawab:\n" +
-            if (task.finalText.isBlank()) "(final jawab nahi aaya)" else task.finalText
+            (if (task.finalText.isBlank()) "(final jawab nahi aaya)" else task.finalText) +
+            if (task.filesText.isBlank()) "" else "\n\n" + task.filesText
         taskFollowInput.text.clear()
         renderChoiceButtons(taskChoiceContainer, task.empId, task.choices)
         taskContainer.visibility = View.VISIBLE
@@ -872,7 +1610,7 @@ class MainActivity : Activity() {
         try {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Muse4AI Mobile final jawab")
+                putExtra(Intent.EXTRA_SUBJECT, "Muse Team final jawab")
                 putExtra(Intent.EXTRA_TEXT, task.finalText)
             }
             startActivity(Intent.createChooser(intent, "Final jawab share karo"))
@@ -891,10 +1629,24 @@ class MainActivity : Activity() {
         }
         closeTaskPage()
         showTab("kaam")
+        showKaamSub("order")
         orderInput.setText(task.order)
+        setOrderType(task.orderType)
         when (task.kind) {
             "Master order" -> startMasterOrder()
             "Sabko order" -> sendToAll()
+            "Batch order" -> {
+                if (task.empId.isEmpty()) sendToAll()
+                else {
+                    val emp = employeeById(task.empId)
+                    if (emp != null) {
+                        selectedId = emp.id
+                        saveEmployees()
+                        refreshList()
+                    }
+                    sendToSelected()
+                }
+            }
             else -> {
                 val emp = employeeById(task.empId)
                 if (emp != null) {
@@ -920,6 +1672,11 @@ class MainActivity : Activity() {
                 "phir Kaam tab se naya order bhejo."
             return
         }
+        if (emp.paused) {
+            statusView.text = emp.name + " ruka hua hai. Pehle employee page " +
+                "se use phir chalu karo, tab follow-up jayega."
+            return
+        }
         if (emp.sessionId.isNullOrEmpty()) {
             statusView.text = emp.name + " ki koi purani chat nahi hai, isliye " +
                 "follow-up nahi jayega. Kaam tab se naya order bhejo."
@@ -927,8 +1684,10 @@ class MainActivity : Activity() {
         }
         closeTaskPage()
         showTab("kaam")
-        addTask("Follow-up", emp.name, text, emp.id)
-        if (!enqueue(listOf(makeJob(emp, text, tag = "direct")))) {
+        showKaamSub("order")
+        addTask("Follow-up", emp.name, text, emp.id, task.orderType)
+        if (!enqueue(listOf(makeJob(emp, text, tag = "direct",
+                orderType = task.orderType)))) {
             updateActiveTask("fail — shuru nahi hua", terminal = true)
         }
     }
@@ -953,10 +1712,16 @@ class MainActivity : Activity() {
                     statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
                     return@button
                 }
+                if (emp.paused) {
+                    statusView.text = emp.name + " ruka hua hai. Pehle use " +
+                        "phir chalu karo, tab jawab jayega."
+                    return@button
+                }
                 closeTaskPage()
                 showTab("kaam")
+                showKaamSub("order")
                 choiceContainer.removeAllViews()
-                addTask("Follow-up", emp.name, choice, emp.id)
+                addTask("Follow-up", emp.name, choice, emp.id, "Chat")
                 if (!enqueue(listOf(makeJob(emp, choice, tag = "direct")))) {
                     updateActiveTask("fail — shuru nahi hua", terminal = true)
                 }
@@ -976,7 +1741,7 @@ class MainActivity : Activity() {
     private fun statusText(emp: Employee): String = when (emp.status) {
         STATUS_LOGIN_HAI -> "login hai"
         STATUS_LOGIN_NAHI -> "login nahi hai"
-        else -> "login check nahi hua"
+        else -> "login haal pakka nahi — Login check dabao"
     }
 
     private fun loadEmployees() {
@@ -1009,7 +1774,9 @@ class MainActivity : Activity() {
                     sessionId = if (o.isNull("session")) null else o.optString("session"),
                     status = o.optString("status", STATUS_UNKNOWN),
                     role = o.optString("role", ""),
-                    note = o.optString("note", "")
+                    note = o.optString("note", ""),
+                    handle = o.optString("handle", ""),
+                    paused = o.optBoolean("paused", false)
                 ))
             }
         } catch (e: Exception) {
@@ -1035,6 +1802,8 @@ class MainActivity : Activity() {
                 put("status", emp.status)
                 put("role", emp.role)
                 put("note", emp.note)
+                put("handle", emp.handle)
+                put("paused", emp.paused)
             })
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -1049,14 +1818,18 @@ class MainActivity : Activity() {
         if (!::listContainer.isInitialized) return
         listContainer.removeAllViews()
         if (employees.isEmpty()) {
-            listContainer.addView(label("Koi employee nahi hai. Neeche naam likh kar jodo."))
+            listContainer.addView(label(
+                "Abhi koi employee nahi hai. Neeche naam likh kar " +
+                    "\"Employee jodo\" dabao — wahi pehla step hai.", 16f, colInk))
         }
         for (emp in employees) {
             val isMaster = emp.id == masterId
             val isSelected = emp.id == selectedId
+            // Card par sirf avatar, naam, master nishan, login haal.
             val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(16), dp(18), dp(16))
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
                 background = cardBackground(
                     if (isSelected) colAccentSoft else colCard,
                     if (isMaster) colAccent else colBorder,
@@ -1065,24 +1838,28 @@ class MainActivity : Activity() {
                 isFocusable = true
                 setOnClickListener { openEmployeeDetail(emp) }
             }
-            card.addView(label(
-                emp.name +
-                    (if (isMaster) "  ·  Master" else "") +
-                    if (isSelected) "  (chuna hua)" else "",
+            card.addView(avatarView(emp, 48))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), 0, 0, 0)
+            }
+            texts.addView(label(
+                emp.name + if (isSelected) "  (chuna hua)" else "",
                 18f, colInk).apply {
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, 0, 0, dp(4))
+                setPadding(0, 0, 0, dp(2))
                 if (isMaster) {
                     setCompoundDrawables(icon(R.drawable.ic_star, colAccent, 18),
                         null, null, null)
                     compoundDrawablePadding = dp(8)
                 }
             })
-            card.addView(label(
-                "Login: " + statusText(emp) +
-                    "  •  Role: " + if (emp.role.isEmpty()) "koi nahi" else emp.role +
-                    "  •  Note: " + if (emp.note.isEmpty()) "nahi hai" else "hai"
+            texts.addView(label(
+                (if (isMaster) "Master  •  " else "") +
+                    "Login: " + statusText(emp) +
+                    if (emp.paused) "  •  Ruka hua" else ""
             ).apply { setPadding(0, 0, 0, 0) })
+            card.addView(texts)
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.bottomMargin = dp(12)
@@ -1090,20 +1867,78 @@ class MainActivity : Activity() {
         }
         if (::masterLabel.isInitialized) {
             val master = employeeById(masterId)
-            masterLabel.text = if (master == null) {
-                "Master: koi nahi chuna. Team tab me card tap karke " +
-                    "\"Master banao\" dabao."
-            } else {
-                "Master (boss): " + master.name +
-                    (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
-                    " — baaki sab worker hain."
+            masterLabel.text = when {
+                master == null ->
+                    "Master nahi chuna hai. Team tab me employee khol kar " +
+                        "\"Master banao\" dabao (Pehchan hisse me hai)."
+                master.paused ->
+                    "Master " + master.name + " ruka hua hai. Team tab me " +
+                        "uska page khol kar phir chalu karo."
+                master.status == STATUS_LOGIN_NAHI ->
+                    "Master " + master.name + " ka login nahi hai. Team tab " +
+                        "me uska page khol kar sign-in karo."
+                master.status != STATUS_LOGIN_HAI ->
+                    "Master: " + master.name + " — login haal pakka nahi. " +
+                        "Team tab me page khol kar Login check dabao."
+                else ->
+                    "Master (boss): " + master.name +
+                        (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
+                        " — order likho, Master kaam baantega."
             }
             masterLabel.setCompoundDrawables(
                 if (master == null) null else icon(R.drawable.ic_star, colAccent, 18),
                 null, null, null)
             masterLabel.compoundDrawablePadding = dp(8)
         }
+        refreshSetupGuide()
         refreshActionStates()
+    }
+
+    private fun setHandleSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle employee chuno."
+            return
+        }
+        var handle = detailHandleInput.text.toString().trim()
+        if (handle.startsWith("@")) handle = handle.substring(1).trim()
+        if (handle.isNotEmpty()) {
+            val okChars = handle.all {
+                it.isLetterOrDigit() || it == '_' || it == '.' || it == '-'
+            }
+            if (!okChars || handle.length > 30) {
+                statusView.text = "Handle me sirf akshar, number, _ . - chalega, " +
+                    "30 akshar tak. Jese mh12."
+                return
+            }
+            if (employees.any {
+                    it.id != emp.id && it.handle.equals(handle, ignoreCase = true)
+                }) {
+                statusView.text = "Ye handle kisi aur employee ka hai. Dusra rakho."
+                return
+            }
+        }
+        emp.handle = handle
+        saveEmployees()
+        openEmployeeDetail(emp)
+        statusView.text = if (handle.isEmpty()) emp.name + " ka handle hat gaya."
+            else emp.name + " ka handle lag gaya: @" + handle
+    }
+
+    private fun togglePauseSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle employee chuno."
+            return
+        }
+        emp.paused = !emp.paused
+        saveEmployees()
+        refreshList()
+        openEmployeeDetail(emp)
+        statusView.text = if (emp.paused) {
+            emp.name + " ruk gaya. Ab use order nahi jayega; sabko/batch/" +
+                "master me woh chhod diya jayega."
+        } else {
+            emp.name + " phir chalu ho gaya. Ab order ja sakta hai."
+        }
     }
 
     private fun setNoteSelected() {
@@ -1124,8 +1959,10 @@ class MainActivity : Activity() {
         else "[Employee note/yaad — hamesha dhyaan rakho: " + emp.note + "]\n\n" + order
 
     private fun makeJob(emp: Employee, order: String, tag: String = "direct",
-                        attachFile: Boolean = false): Job =
-        Job(emp.id, withNote(emp, order), probeOnly = false, tag = tag,
+                        attachFile: Boolean = false,
+                        orderType: String = "Chat"): Job =
+        Job(emp.id, withNote(emp, typePrefix(orderType) + order),
+            probeOnly = false, tag = tag,
             fileName = if (attachFile) pendingFileName else "",
             fileMime = if (attachFile) pendingFileMime else "",
             fileB64 = if (attachFile) pendingFileB64 else "")
@@ -1143,17 +1980,25 @@ class MainActivity : Activity() {
             val state = approvalStates[emp.id] ?: when (emp.status) {
                 STATUS_LOGIN_NAHI -> "login nahi hai — page khol kar sign-in karo"
                 STATUS_LOGIN_HAI -> "check nahi hua — \"Approval check karo\" dabao"
-                else -> "login check nahi hua"
+                else -> "login haal pakka nahi — check dabao ya page kholo"
             }
             val rowView = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(12), dp(16), dp(14))
                 background = cardBackground(colCard, colBorder)
             }
-            rowView.addView(label(emp.name, 17f, colInk).apply {
+            val headRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            headRow.addView(avatarView(emp, 40))
+            headRow.addView(label(
+                emp.name + if (emp.paused) "  •  Ruka hua" else "",
+                17f, colInk).apply {
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, 0, 0, dp(2))
+                setPadding(dp(12), 0, 0, dp(2))
             })
+            rowView.addView(headRow)
             rowView.addView(label(state))
             val openButton = button("Page kholo, Allow karo",
                 track = false, primary = true) {
@@ -1218,7 +2063,10 @@ class MainActivity : Activity() {
                         }
                         list
                     },
-                    code = o.optString("code", "")
+                    code = o.optString("code", ""),
+                    orderType = o.optString("orderType", "Chat"),
+                    favorite = o.optBoolean("favorite", false),
+                    filesText = o.optString("filesText", "")
                 ))
             }
         } catch (e: Exception) {
@@ -1232,12 +2080,13 @@ class MainActivity : Activity() {
                 changed = true
             }
         }
+        while (tasks.size > 200) tasks.removeAt(tasks.size - 1)
         if (changed) saveTasks()
     }
 
     private fun saveTasks() {
         val arr = JSONArray()
-        for (task in tasks.take(50)) {
+        for (task in tasks.take(200)) {
             arr.put(JSONObject().apply {
                 put("id", task.id)
                 put("time", task.timeMs)
@@ -1249,6 +2098,9 @@ class MainActivity : Activity() {
                 put("empId", task.empId)
                 put("choices", JSONArray(task.choices))
                 put("code", task.code)
+                put("orderType", task.orderType)
+                put("favorite", task.favorite)
+                put("filesText", task.filesText)
             })
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -1256,14 +2108,15 @@ class MainActivity : Activity() {
     }
 
     private fun addTask(kind: String, target: String, order: String,
-                        empId: String = "") {
+                        empId: String = "", orderType: String = "Chat") {
         val now = System.currentTimeMillis()
         val task = TaskRecord(UUID.randomUUID().toString(),
             now, kind, target, order, "chal raha hai",
             empId = empId,
-            code = "K-" + String.format(Locale.US, "%04d", (now / 1000) % 10000))
+            code = "K-" + String.format(Locale.US, "%04d", (now / 1000) % 10000),
+            orderType = orderType)
         tasks.add(0, task)
-        while (tasks.size > 50) tasks.removeAt(tasks.size - 1)
+        while (tasks.size > 200) tasks.removeAt(tasks.size - 1)
         activeTaskId = task.id
         activeTaskOpen = true
         taskOkCount = 0
@@ -1282,29 +2135,89 @@ class MainActivity : Activity() {
         refreshHistory()
     }
 
+    // Library: khojo, type filter, star wale upar, hatao confirm se.
     private fun refreshHistory() {
         if (!::historyContainer.isInitialized) return
         historyContainer.removeAllViews()
-        if (tasks.isEmpty()) {
-            historyContainer.addView(label("Abhi koi purana kaam nahi hai."))
+        val query = if (::librarySearchInput.isInitialized) {
+            librarySearchInput.text.toString().trim().lowercase()
+        } else ""
+        val shown = tasks.filter { task ->
+            (libraryFilter == "Sab" || task.orderType == libraryFilter) &&
+                (query.isEmpty() ||
+                    task.order.lowercase().contains(query) ||
+                    task.target.lowercase().contains(query) ||
+                    task.kind.lowercase().contains(query) ||
+                    task.code.lowercase().contains(query) ||
+                    task.finalText.lowercase().contains(query))
+        }.sortedByDescending { it.favorite }
+        if (shown.isEmpty()) {
+            historyContainer.addView(label(
+                if (tasks.isEmpty()) "Abhi koi purana kaam nahi hai. " +
+                    "Order hisse me pehla order do."
+                else "Is khoj/filter me koi kaam nahi mila."))
             return
         }
         val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
-        for (task in tasks) {
-            val shortOrder = task.order.replace("\n", " ").take(60)
-            val title = (if (task.code.isNotEmpty()) task.code + " • " else "") +
-                fmt.format(Date(task.timeMs)) + " • " + task.kind +
-                " • " + task.target + " • " + task.status + "\n" + shortOrder
-            val b = button(title, track = false) { openTaskPage(task) }
-            b.maxLines = 3
-            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            b.setLineSpacing(0f, 1.3f)
+        for (task in shown) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(12))
+                background = cardBackground(colCard, colBorder)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { openTaskPage(task) }
+            }
+            val shortOrder = task.order.replace("\n", " ").take(70)
+            card.addView(label(
+                (if (task.code.isNotEmpty()) task.code + " • " else "") +
+                    task.orderType + " • " + task.status + " • " +
+                    fmt.format(Date(task.timeMs)),
+                14f, colMuted).apply { setPadding(0, 0, 0, dp(2)) })
+            card.addView(label(shortOrder, 16f, colInk).apply {
+                setPadding(0, 0, 0, dp(2))
+            })
+            card.addView(label("Kis ko: " + task.target + " • " + task.kind)
+                .apply { setPadding(0, 0, 0, dp(4)) })
+            val starButton = button(
+                if (task.favorite) "★ Star laga hai" else "☆ Star lagao",
+                track = false, iconRes = R.drawable.ic_star) {
+                task.favorite = !task.favorite
+                saveTasks()
+                refreshHistory()
+            }
+            starButton.textSize = 14f
+            starButton.minHeight = dp(46)
+            val trashButton = button("Hatao", track = false) {
+                confirmDeleteTask(task)
+            }
+            trashButton.textSize = 14f
+            trashButton.minHeight = dp(46)
+            trashButton.setTextColor(colDanger)
+            card.addView(row(starButton, trashButton))
             val hlp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             hlp.topMargin = dp(10)
-            historyContainer.addView(b, hlp)
+            historyContainer.addView(card, hlp)
         }
+    }
+
+    private fun confirmDeleteTask(task: TaskRecord) {
+        if (task.id == activeTaskId && activeTaskOpen) {
+            statusView.text = "Ye kaam abhi chal raha hai, pehle pura hone do."
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Ye kaam hata dein?")
+            .setMessage("Purana kaam aur uska final jawab library se hat jayega.")
+            .setPositiveButton("Haan, hatao") { _, _ ->
+                tasks.remove(task)
+                saveTasks()
+                refreshHistory()
+                statusView.text = "Kaam library se hat gaya."
+            }
+            .setNegativeButton("Nahi", null)
+            .show()
     }
 
     private fun confirmClearHistory() {
@@ -1355,6 +2268,38 @@ class MainActivity : Activity() {
             else emp.name + " ka role lag gaya: " + emp.role
     }
 
+    // Naya employee banao (alag account ke saath). Na bane to null
+    // aur wajah status me. Login haal "login nahi" se shuru hota hai,
+    // taaki page par bada Sign-in button dikhe.
+    private fun createEmployee(name: String): Employee? {
+        if (!defaultProfileUsed) {
+            defaultProfileUsed = true
+            return Employee(UUID.randomUUID().toString(), name, null,
+                status = STATUS_LOGIN_NAHI)
+        }
+        if (!multiProfileSupported) {
+            AlertDialog.Builder(this)
+                .setTitle("Dusra employee nahi judega")
+                .setMessage(
+                    "Is phone par dusra account alag rakhna mumkin nahi hai. " +
+                        "Account mix karne ke bajaye app yahi ruk raha hai. " +
+                        "Play Store se Android System WebView update karke " +
+                        "phir try karo.")
+                .setPositiveButton("Samajh gaya", null)
+                .show()
+            return null
+        }
+        val profileName = "emp_" + UUID.randomUUID().toString().replace("-", "")
+        try {
+            ProfileStore.getInstance().getOrCreateProfile(profileName)
+        } catch (e: Exception) {
+            statusView.text = "Alag account nahi bana. Dobara try karo."
+            return null
+        }
+        return Employee(UUID.randomUUID().toString(), name, profileName,
+            status = STATUS_LOGIN_NAHI)
+    }
+
     private fun addEmployee() {
         val name = nameInput.text.toString().trim()
         if (name.isEmpty()) {
@@ -1365,32 +2310,7 @@ class MainActivity : Activity() {
             statusView.text = "Is naam ka employee pehle se hai. Dusra naam do."
             return
         }
-        val emp: Employee
-        if (!defaultProfileUsed) {
-            emp = Employee(UUID.randomUUID().toString(), name, null)
-            defaultProfileUsed = true
-        } else {
-            if (!multiProfileSupported) {
-                AlertDialog.Builder(this)
-                    .setTitle("Dusra employee nahi judega")
-                    .setMessage(
-                        "Is phone ka WebView alag-alag profile nahi deta, isliye " +
-                            "dusra account alag rakhna mumkin nahi hai. Account mix " +
-                            "karne ke bajaye app yahi ruk raha hai. Play Store se " +
-                            "Android System WebView update karke phir try karo.")
-                    .setPositiveButton("Samajh gaya", null)
-                    .show()
-                return
-            }
-            val profileName = "emp_" + UUID.randomUUID().toString().replace("-", "")
-            try {
-                ProfileStore.getInstance().getOrCreateProfile(profileName)
-            } catch (e: Exception) {
-                statusView.text = "Profile nahi bana: " + (e.message ?: e.toString())
-                return
-            }
-            emp = Employee(UUID.randomUUID().toString(), name, profileName)
-        }
+        val emp = createEmployee(name) ?: return
         employees.add(emp)
         selectedId = emp.id
         nameInput.text.clear()
@@ -1398,8 +2318,8 @@ class MainActivity : Activity() {
         refreshList()
         refreshApprovalList()
         openEmployeeDetail(emp)
-        statusView.text = emp.name + " jud gaya. Ab \"Sign-in karo\" dabao aur " +
-            "uske apne Muse account se login karo."
+        statusView.text = emp.name + " jud gaya. Ab bada \"Sign-in karo\" " +
+            "dabao aur uske apne Muse account se login karo."
     }
 
     private fun renameSelected() {
@@ -1446,7 +2366,7 @@ class MainActivity : Activity() {
             "\n\nYe pehla (purane login wala) employee hai. Hatane par woh login " +
                 "is list se gayab ho jayega."
         } else {
-            "\n\nUska sign-in session bhi phone se hat jayega."
+            "\n\nUska sign-in bhi phone se hat jayega."
         }
         AlertDialog.Builder(this)
             .setTitle(emp.name + " hata dein?")
@@ -1562,7 +2482,8 @@ class MainActivity : Activity() {
         openEmployeePage(emp, approvalMode = false)
     }
 
-    private fun openEmployeePage(emp: Employee, approvalMode: Boolean) {
+    private fun openEmployeePage(emp: Employee, approvalMode: Boolean,
+                                 openMode: Boolean = false) {
         if (busy) {
             statusView.text = "Order ja raha hai, pehle woh pura hone do."
             return
@@ -1570,13 +2491,14 @@ class MainActivity : Activity() {
         closeSignIn(destroyOnly = true)
         val webView = createWebView(emp, signInContainer)
         if (webView == null) {
-            statusView.text = emp.name + " ka alag profile is phone par nahi ban raha. " +
-                "WebView update karke dekho."
+            statusView.text = emp.name + " ka alag account is phone par nahi " +
+                "ban raha. Phone ka browser hissa update karke dekho."
             return
         }
         signInWebView = webView
         signInEmployeeId = emp.id
         signInApprovalMode = approvalMode
+        signInOpenMode = openMode
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
                 flushCookies(emp)
@@ -1593,15 +2515,21 @@ class MainActivity : Activity() {
                 }
             }
         }
-        signInTitle.text = emp.name + if (approvalMode) " ka Muse page" else " ka sign-in"
-        signInStatus.text = if (approvalMode) {
-            "Approval card dikhe to yahi Allow karo. Ho jaye to " +
-                "\"Wapas jao\" dabao — approval list dobara check hogi."
-        } else {
-            "Uske apne Muse account se login karo. " +
-                "Chat wala page aane par \"Sign-in ho gaya, wapas jao\" dabao."
+        signInTitle.text = emp.name +
+            if (approvalMode || openMode) " ka Muse page" else " ka sign-in"
+        signInStatus.text = when {
+            approvalMode ->
+                "Approval card dikhe to yahi Allow karo. Ho jaye to " +
+                    "\"Wapas jao\" dabao — approval list dobara check hogi."
+            openMode ->
+                "Ye " + emp.name + " ka Muse page hai, uske apne account me. " +
+                    "Dekh lo, phir \"Wapas jao\" dabao — login haal khud " +
+                    "check ho jayega."
+            else ->
+                "Uske apne Muse account se login karo. " +
+                    "Chat wala page aane par \"Sign-in ho gaya, wapas jao\" dabao."
         }
-        signInBackButton.text = if (approvalMode) "Wapas jao"
+        signInBackButton.text = if (approvalMode || openMode) "Wapas jao"
             else "Sign-in ho gaya, wapas jao"
         closeEmployeeDetail()
         closeTaskPage()
@@ -1614,6 +2542,7 @@ class MainActivity : Activity() {
         val emp = employeeById(signInEmployeeId)
         val wasApproval = signInApprovalMode
         signInApprovalMode = false
+        signInOpenMode = false
         flushCookies(emp)
         signInWebView?.let {
             signInContainer.removeView(it)
@@ -1629,8 +2558,13 @@ class MainActivity : Activity() {
                     "Approval list dobara check ho rahi hai..."
                 queueApprovalCheck()
             } else {
-                statusView.text = emp.name + " ka sign-in band. Team tab me card tap karke \"Login check\" dabakar " +
-                    "pakka kar lo, phir order bhejo."
+                // Wapas aate hi login haal khud check — user ko dobara
+                // button nahi dabana padega.
+                statusView.text = emp.name + " ke page se wapas aa gaye. " +
+                    "Login haal check ho raha hai..."
+                selectedId = emp.id
+                openEmployeeDetail(emp)
+                queueProbeFor(emp)
             }
         }
     }
@@ -1639,17 +2573,34 @@ class MainActivity : Activity() {
 
     private fun queueProbe() {
         val emp = selected() ?: run {
-            statusView.text = "Pehle list se employee chuno."
+            statusView.text = "Pehle employee chuno."
             return
         }
-        closeEmployeeDetail()
-        showTab("kaam")
-        enqueue(listOf(Job(emp.id, "", probeOnly = true)))
+        queueProbeFor(emp)
+    }
+
+    private fun queueProbeFor(emp: Employee) {
+        if (busy || updateDownloading) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return
+        }
+        statusView.text = emp.name + " ka login check ho raha hai..."
+        enqueue(listOf(Job(emp.id, "", probeOnly = true, tag = "login_check")))
     }
 
     private fun sendToSelected() {
         val emp = selected() ?: run {
-            statusView.text = "Pehle list se employee chuno."
+            statusView.text = "Pehle Team tab se employee chuno."
+            return
+        }
+        if (emp.paused) {
+            statusView.text = emp.name + " ruka hua hai, order nahi jayega. " +
+                "Team tab me uska page khol kar phir chalu karo."
+            return
+        }
+        if (emp.status == STATUS_LOGIN_NAHI) {
+            statusView.text = emp.name + " ka login nahi hai. Team tab me " +
+                "uska page khol kar sign-in karo."
             return
         }
         val order = orderInput.text.toString().trim()
@@ -1657,8 +2608,9 @@ class MainActivity : Activity() {
             statusView.text = "Pehle order likho."
             return
         }
-        addTask("Direct order", emp.name, order, emp.id)
-        if (enqueue(listOf(makeJob(emp, order, attachFile = true)))) {
+        addTask("Direct order", emp.name, order, emp.id, selectedOrderType)
+        if (enqueue(listOf(makeJob(emp, order, attachFile = true,
+                orderType = selectedOrderType)))) {
             clearPendingFile()
         } else {
             updateActiveTask("fail — shuru nahi hua", terminal = true)
@@ -1671,18 +2623,28 @@ class MainActivity : Activity() {
             statusView.text = "Pehle order likho."
             return
         }
-        val targets = employees.filter { it.status != STATUS_LOGIN_NAHI }
-        val skipped = employees.size - targets.size
+        val targets = employees.filter {
+            it.status != STATUS_LOGIN_NAHI && !it.paused
+        }
+        val skippedLogin = employees.count { it.status == STATUS_LOGIN_NAHI }
+        val skippedPaused = employees.count {
+            it.paused && it.status != STATUS_LOGIN_NAHI
+        }
         if (targets.isEmpty()) {
-            statusView.text = "Koi employee login wala nahi hai. Pehle sign-in karo."
+            statusView.text = "Koi employee taiyaar nahi hai (login hai aur " +
+                "ruka na ho). Pehle sign-in karo ya ruka employee chalu karo."
             return
         }
-        if (skipped > 0) {
-            statusView.text = skipped.toString() +
-                " employee login bina chhod diye, baaki ko bhej raha hu."
+        if (skippedLogin > 0 || skippedPaused > 0) {
+            statusView.text = "Chhod diye: " + skippedLogin +
+                " login bina, " + skippedPaused + " ruke hue. Baaki " +
+                targets.size + " ko bhej raha hu."
         }
-        addTask("Sabko order", targets.joinToString(", ") { it.name }, order)
-        if (enqueue(targets.map { makeJob(it, order, attachFile = true) })) {
+        addTask("Sabko order", targets.joinToString(", ") { it.name },
+            order, "", selectedOrderType)
+        if (enqueue(targets.map {
+                makeJob(it, order, attachFile = true, orderType = selectedOrderType)
+            })) {
             clearPendingFile()
         } else {
             updateActiveTask("fail — shuru nahi hua", terminal = true)
@@ -1700,7 +2662,8 @@ class MainActivity : Activity() {
             val emp = employeeById(job.employeeId) ?: continue
             queue.add(job)
             if (job.tag != "master_plan" && job.tag != "master_final" &&
-                job.tag != "approval_check") {
+                job.tag != "approval_check" && job.tag != "login_check" &&
+                !job.tag.startsWith("profile_")) {
                 setBlock(emp.id, emp.name + " — line me hai...")
             }
         }
@@ -1714,6 +2677,17 @@ class MainActivity : Activity() {
     // hai woh wapas nahi hoga — uska jawab aakar hi flow rukega.
     private fun stopFlow() {
         if (!busy) {
+            if (batchRunning) {
+                // Batch pause par khada hai: poora batch band karo.
+                batchRunning = false
+                batchPaused = false
+                statusView.text = "Batch band ho gaya. " + batchDoneCount +
+                    "/" + batchLines.size + " order hue the."
+                notifyUser("Batch ruka", batchDoneCount.toString() + "/" +
+                    batchLines.size + " order hue, baaki band.")
+                refreshBatchUi()
+                return
+            }
             statusView.text = "Abhi kuch chal nahi raha hai."
             return
         }
@@ -1743,8 +2717,14 @@ class MainActivity : Activity() {
         currentJobCounted = false
         currentToken++
         val token = currentToken
-        statusView.text = emp.name + ": shuru ho raha hai..."
-        if (job.tag != "approval_check") {
+        statusView.text = if (batchRunning) {
+            "Batch " + (batchDoneCount + 1) + "/" + batchLines.size +
+                " — " + emp.name + " ko order ja raha hai..."
+        } else {
+            emp.name + ": shuru ho raha hai..."
+        }
+        if (job.tag != "approval_check" && job.tag != "login_check" &&
+            !job.tag.startsWith("profile_")) {
             setBlock(emp.id, emp.name + " — shuru ho raha hai...")
         }
 
@@ -1754,11 +2734,11 @@ class MainActivity : Activity() {
             saveEmployees()
             refreshList()
             if (job.tag == "approval_check") {
-                approvalStates[emp.id] = "check fail — alag profile nahi ban raha"
+                approvalStates[emp.id] = "check nahi hua — alag account nahi ban raha"
                 refreshApprovalList()
             } else {
-                setBlock(emp.id, emp.name + " — FAIL\nIs phone par alag profile " +
-                    "nahi ban raha. WebView update karke dekho.")
+                setBlock(emp.id, emp.name + " — nahi hua\nIs phone par alag " +
+                    "account nahi ban raha. Phone ka browser hissa update karo.")
             }
             if (activeTaskOpen && job.tag != "approval_check" && !job.probeOnly) {
                 taskFailCount++
@@ -1784,7 +2764,7 @@ class MainActivity : Activity() {
                 error: WebResourceError
             ) {
                 if (request.isForMainFrame && token == currentToken) {
-                    finishCurrent(emp, emp.name + " — FAIL\nPage load nahi hua: " +
+                    finishCurrent(emp, emp.name + " — nahi hua\nPage load nahi hua: " +
                         error.description + " (code " + error.errorCode + ")")
                 }
             }
@@ -1792,7 +2772,7 @@ class MainActivity : Activity() {
         watchdog?.let { handler.removeCallbacks(it) }
         val wd = Runnable {
             if (token == currentToken) {
-                finishCurrent(emp, emp.name + " — FAIL\n4 minute me jawab nahi aaya. " +
+                finishCurrent(emp, emp.name + " — nahi hua\n4 minute me jawab nahi aaya. " +
                     "Internet check karke dobara bhejo.")
             }
         }
@@ -1806,14 +2786,17 @@ class MainActivity : Activity() {
             assets.open("gateway.js").bufferedReader().use { it.readText() }
                 .also { gatewayBundle = it }
         } catch (e: Exception) {
-            finishCurrent(emp, emp.name + " — FAIL\ngateway.js app ke andar nahi mila. " +
-                "APK GitHub Actions se download karke install karo.")
+            finishCurrent(emp, emp.name + " — nahi hua\nApp ka ek hissa " +
+                "nahi mila. App ka naya version install karke dekho.")
             return
         }
         val webView = gatewayWebView ?: return
-        statusView.text = emp.name + ": gateway load ho raha hai..."
+        statusView.text = emp.name + ": Muse se jud raha hai..."
         val mode = when {
             job.tag == "approval_check" -> "approval"
+            job.tag == "profile_read" -> "profile_read"
+            job.tag == "profile_write" -> "profile_write"
+            job.tag == "profile_list" -> "profile_list"
             job.probeOnly -> "probe"
             else -> "send"
         }
@@ -1824,6 +2807,8 @@ class MainActivity : Activity() {
             .replace("%FILE_NAME%", JSONObject.quote(job.fileName))
             .replace("%FILE_MIME%", JSONObject.quote(job.fileMime))
             .replace("%FILE_B64%", JSONObject.quote(job.fileB64))
+            .replace("%PROFILE_PATH%", JSONObject.quote(job.profilePath))
+            .replace("%PROFILE_CONTENT%", JSONObject.quote(job.profileContent))
         webView.evaluateJavascript(bundle) {
             if (token == currentToken) webView.evaluateJavascript(script, null)
         }
@@ -1841,10 +2826,24 @@ class MainActivity : Activity() {
                 if (obj.optBoolean("approvalCheck")) {
                     approvalStates[emp.id] = approvalStateText(obj)
                     refreshApprovalList()
+                    if (approvalStates[emp.id]?.contains("ruka") == true) {
+                        notifyUser("Approval ruka lagta hai",
+                            emp.name + " ka kaam ruka hai. App me Approval " +
+                                "tab se page khol kar Allow karo.")
+                    }
+                    finishCurrent(emp, "")
+                } else if (obj.optBoolean("profile")) {
+                    handleProfileResult(emp, obj)
+                    suppressDrainStatus = true
                     finishCurrent(emp, "")
                 } else if (obj.optBoolean("probeOnly")) {
-                    finishCurrent(emp, emp.name + " — login hai ✓\n" +
-                        "Ab order bhej sakte ho.")
+                    statusView.text = emp.name + " — login hai ✓ Ab order " +
+                        "bhej sakte ho, ya Open karo dabao."
+                    suppressDrainStatus = true
+                    finishCurrent(emp, "")
+                    if (::detailContainer.isInitialized &&
+                        detailContainer.visibility == View.VISIBLE &&
+                        selectedId == emp.id) openEmployeeDetail(emp)
                 } else {
                     val sid = obj.optString("sessionId")
                     if (sid.isNotEmpty()) emp.sessionId = sid
@@ -1873,6 +2872,10 @@ class MainActivity : Activity() {
                                 if (t.empId.isEmpty()) t.empId = emp.id
                                 saveTasks()
                             }
+                            notifyUser("Approval/choice ruka hai",
+                                emp.name + " ne option diye hain: " +
+                                    opts.joinToString(" / ") +
+                                    ". App me jawab do ya page khol kar Allow karo.")
                         }
                     }
                     lastOutcomeOk = true
@@ -1881,13 +2884,30 @@ class MainActivity : Activity() {
                         currentJobCounted = true
                     }
                     lastOutcomeReply = obj.optString("reply")
-                    if (job?.tag == "worker") workerReplies[emp.id] = lastOutcomeReply
+                    val filesText = filesTextFrom(obj)
+                    if (filesText.isNotEmpty()) {
+                        tasks.firstOrNull { it.id == activeTaskId }?.let { t ->
+                            t.filesText = if (t.filesText.isEmpty()) filesText
+                                else t.filesText + "\n" + filesText
+                            saveTasks()
+                        }
+                        if (lastOutcomeReply.isBlank()) {
+                            lastOutcomeReply = "(text jawab khali hai, " +
+                                "par file aayi hai — neeche dekho)"
+                        }
+                    }
+                    if (job?.tag == "worker") {
+                        workerReplies[emp.id] = lastOutcomeReply +
+                            if (filesText.isEmpty()) "" else "\n\n" + filesText
+                    }
                     val block = when (job?.tag) {
-                        "master_plan" -> emp.name + " (Master)" +
-                            " (Master) plan bana raha tha — plan neeche preview me hai."
-                        "master_final" -> emp.name + " (Master)" +
-                            " (Master) final jawab jod raha tha — final jawab sabse upar hai."
+                        "master_plan" -> emp.name +
+                            " (Master) plan bana raha tha — plan neeche hai."
+                        "master_final" -> emp.name +
+                            " (Master) final jawab jod raha tha — final jawab sabse upar hai." +
+                            if (filesText.isEmpty()) "" else "\n\n" + filesText
                         else -> emp.name + " ka jawab:\n\n" + lastOutcomeReply +
+                            (if (filesText.isEmpty()) "" else "\n\n" + filesText) +
                             if (note.isNotEmpty()) "\n\nNote: " + note else ""
                     }
                     finishCurrent(emp, block)
@@ -1899,10 +2919,43 @@ class MainActivity : Activity() {
                     approvalStates[emp.id] = if (step == "probe") {
                         "login nahi hai — page khol kar sign-in karo"
                     } else {
-                        "check fail (step: " + step + ") — page khol kar dekho"
+                        "check nahi hua — page khol kar dekho"
                     }
                     refreshApprovalList()
                     finishCurrent(emp, "")
+                    return
+                }
+                if (job != null && job.tag.startsWith("profile_")) {
+                    val msg = if (step == "probe") {
+                        emp.name + " ka login nahi hai. Pehle sign-in karo, " +
+                            "phir profile file padho/save karo."
+                    } else {
+                        "Profile file ka kaam nahi hua: " +
+                            obj.optString("message")
+                    }
+                    if (::detailProfileStatus.isInitialized) {
+                        detailProfileStatus.text = msg
+                    }
+                    statusView.text = msg
+                    suppressDrainStatus = true
+                    finishCurrent(emp, "")
+                    if (::detailContainer.isInitialized &&
+                        detailContainer.visibility == View.VISIBLE &&
+                        selectedId == emp.id) openEmployeeDetail(emp)
+                    return
+                }
+                if (job?.tag == "login_check") {
+                    statusView.text = if (step == "probe") {
+                        emp.name + " ka login nahi hai. Bada \"Sign-in karo\" dabao."
+                    } else {
+                        emp.name + " ka login check nahi hua: " +
+                            obj.optString("message")
+                    }
+                    suppressDrainStatus = true
+                    finishCurrent(emp, "")
+                    if (::detailContainer.isInitialized &&
+                        detailContainer.visibility == View.VISIBLE &&
+                        selectedId == emp.id) openEmployeeDetail(emp)
                     return
                 }
                 if (activeTaskOpen && job != null && !job.probeOnly) {
@@ -1910,22 +2963,25 @@ class MainActivity : Activity() {
                     currentJobCounted = true
                 }
                 if (job?.tag == "worker") {
-                    workerReplies[emp.id] = "FAIL (step: " + step + ") — " +
+                    workerReplies[emp.id] = "Nahi hua — " +
                         obj.optString("message")
                 }
-                val statusPart = if (obj.has("status") && !obj.isNull("status")) {
-                    "\nStatus: " + obj.optString("status")
-                } else ""
-                finishCurrent(emp, emp.name + " — FAIL\nStep: " + step + statusPart +
-                    "\nWajah: " + obj.optString("message") +
-                    "\n\nAgar wajah sign-in ki hai, to is employee ko chun kar " +
-                    "\"Sign-in karo\" se login pura karo, phir dobara bhejo." +
-                    if (job != null && !job.probeOnly) "" else "")
+                finishCurrent(emp, emp.name + " — nahi hua\nWajah: " +
+                    obj.optString("message") +
+                    "\n\nAgla step: login ki dikkat ho to Team tab me " +
+                    "employee khol kar sign-in karo, phir dobara bhejo.")
             }
         } catch (e: Exception) {
             if (job?.tag == "approval_check") {
-                approvalStates[emp.id] = "check fail — result samajh nahi aaya"
+                approvalStates[emp.id] = "check nahi hua — page khol kar dekho"
                 refreshApprovalList()
+                finishCurrent(emp, "")
+                return
+            }
+            if (job != null && (job.tag.startsWith("profile_") ||
+                    job.tag == "login_check")) {
+                statusView.text = "Jawab samajh nahi aaya. Dobara try karo."
+                suppressDrainStatus = true
                 finishCurrent(emp, "")
                 return
             }
@@ -1933,8 +2989,8 @@ class MainActivity : Activity() {
                 taskFailCount++
                 currentJobCounted = true
             }
-            if (job?.tag == "worker") workerReplies[emp.id] = "FAIL — result samajh nahi aaya"
-            finishCurrent(emp, emp.name + " — result samajh nahi aaya:\n" + json)
+            if (job?.tag == "worker") workerReplies[emp.id] = "Nahi hua — jawab samajh nahi aaya"
+            finishCurrent(emp, emp.name + " — jawab samajh nahi aaya. Dobara bhejo.")
         }
     }
 
@@ -1942,6 +2998,30 @@ class MainActivity : Activity() {
     // Gateway ke sachhe signal se haalat: choice widget, session/turn
     // status, final jawab. Pakka approval card ka signal gateway me
     // nahi hai, isliye text me saaf likha hai ki page par dikhega.
+    // Jawab ke saath aayi files ki list. Preview app me nahi hai —
+    // file Muse page par milegi, ye saaf likha jata hai.
+    private fun filesTextFrom(obj: JSONObject): String {
+        val arr = obj.optJSONArray("files") ?: return ""
+        if (arr.length() == 0) return ""
+        val sb = StringBuilder("Files aayi hain:\n")
+        for (i in 0 until arr.length()) {
+            val f = arr.optJSONObject(i) ?: continue
+            val name = f.optString("name")
+            val path = f.optString("path")
+            val mime = f.optString("mime")
+            val byteLen = f.optLong("byteLen", 0L)
+            sb.append("- ")
+            sb.append(if (name.isNotEmpty()) name else path)
+            if (path.isNotEmpty() && path != name) sb.append(" (").append(path).append(")")
+            if (mime.isNotEmpty()) sb.append(" • ").append(mime)
+            if (byteLen > 0) sb.append(" • ").append(byteLen / 1024).append(" KB")
+            sb.append("\n")
+        }
+        sb.append("Preview app me nahi dikhega. File dekhne ke liye " +
+            "employee ka Muse page kholo (Team tab → employee → Open karo).")
+        return sb.toString()
+    }
+
     private fun approvalStateText(obj: JSONObject): String {
         val choicesArr = obj.optJSONArray("choices")
         if (choicesArr != null && choicesArr.length() > 0) {
@@ -1977,7 +3057,7 @@ class MainActivity : Activity() {
         val finishedJob = currentJob
         if (activeTaskOpen && finishedJob != null && !finishedJob.probeOnly &&
             finishedJob.tag != "approval_check" && !currentJobCounted &&
-            blockText.contains("FAIL")) {
+            blockText.contains("nahi hua")) {
             taskFailCount++
             currentJobCounted = true
         }
@@ -1990,7 +3070,9 @@ class MainActivity : Activity() {
         }
         gatewayWebView = null
         currentJob = null
-        if (finishedJob?.tag != "approval_check") setBlock(emp.id, blockText)
+        if (finishedJob?.tag != "approval_check" && blockText.isNotEmpty()) {
+            setBlock(emp.id, blockText)
+        }
         saveEmployees()
         refreshList()
         processNext()
@@ -2017,7 +3099,9 @@ class MainActivity : Activity() {
     // ---------- Master flow ----------
 
     private fun workersOf(master: Employee): List<Employee> =
-        employees.filter { it.id != master.id && it.status != STATUS_LOGIN_NAHI }
+        employees.filter {
+            it.id != master.id && it.status != STATUS_LOGIN_NAHI && !it.paused
+        }
 
     private fun startMasterOrder() {
         val order = orderInput.text.toString().trim()
@@ -2029,18 +3113,26 @@ class MainActivity : Activity() {
             statusView.text = "Pehle kisi employee ko Master banao."
             return
         }
+        if (master.paused) {
+            statusView.text = "Master " + master.name + " ruka hua hai, " +
+                "order nahi jayega. Team tab me uska page khol kar phir " +
+                "chalu karo."
+            return
+        }
         if (master.status == STATUS_LOGIN_NAHI) {
             statusView.text = "Master " + master.name + " ka login nahi hai. " +
-                "Use chun kar sign-in pura karo, phir order do."
+                "Team tab me uska page khol kar sign-in karo, phir order do."
             return
         }
         val workers = workersOf(master)
         if (workers.isEmpty()) {
-            statusView.text = "Master ke alawa koi login wala worker nahi hai. " +
-                "Dusra employee jod kar uska sign-in karo, tab master kaam baantega."
+            statusView.text = "Master ke alawa koi taiyaar worker nahi hai " +
+                "(login hai aur ruka na ho). Dusra employee jod kar sign-in " +
+                "karo, ya ruka worker chalu karo."
             return
         }
         masterOrder = order
+        masterOrderType = selectedOrderType
         pendingPlan = null
         planContainer.visibility = View.GONE
         finalBlock = ""
@@ -2051,8 +3143,16 @@ class MainActivity : Activity() {
         val workerList = workers.joinToString("\n") {
             "- " + it.name + if (it.role.isNotEmpty()) " (" + it.role + ")" else ""
         }
+        val typeLine = when (masterOrderType) {
+            "Image" -> "ORDER TYPE: Image hai. Har task is prakar likho ki " +
+                "worker asal image banakar file bheje, sirf text na de.\n\n"
+            "Video" -> "ORDER TYPE: Video hai. Har task is prakar likho ki " +
+                "worker asal video banakar file bheje, sirf text na de.\n\n"
+            else -> "ORDER TYPE: Chat hai.\n\n"
+        }
         val prompt = "Tum master (boss) ho. Neeche user ka bada order hai aur " +
             "tumhare workers ki list hai. Kaam ko workers me baanto.\n\n" +
+            typeLine +
             "USER KA ORDER:\n" + order + "\n\nWORKERS:\n" + workerList + "\n\n" +
             "Sirf JSON do, uske alawa koi text, koi samjhaya hua hissa nahi. " +
             "Format bilkul ye ho:\n" +
@@ -2063,7 +3163,8 @@ class MainActivity : Activity() {
             "task usi bhasha me likho jis me order hai."
         flowStage = "planning"
         statusView.text = "Master " + master.name + " plan bana raha hai..."
-        addTask("Master order", master.name + " (Master)", order, master.id)
+        addTask("Master order", master.name + " (Master)", order, master.id,
+            masterOrderType)
         if (enqueue(listOf(makeJob(master, prompt, tag = "master_plan",
                 attachFile = true)))) {
             clearPendingFile()
@@ -2075,7 +3176,11 @@ class MainActivity : Activity() {
 
     // Master ke jawab se plan nikalo: JSON code block ho ya raw, dono chalega.
     private fun parsePlan(reply: String, master: Employee): List<Pair<String, String>>? {
-        val workers = workersOf(master)
+        // Ruke worker bhi plan me dikh sakte hain; pakka karne par
+        // woh skip honge aur ginati bata di jayegi.
+        val workers = employees.filter {
+            it.id != master.id && it.status != STATUS_LOGIN_NAHI
+        }
         val candidates = mutableListOf<String>()
         val objStart = reply.indexOf('{')
         val objEnd = reply.lastIndexOf('}')
@@ -2118,6 +3223,7 @@ class MainActivity : Activity() {
             val emp = employeeById(empId) ?: continue
             sb.append("\n• ").append(emp.name)
             if (emp.role.isNotEmpty()) sb.append(" (").append(emp.role).append(")")
+            if (emp.paused) sb.append(" — RUKA HUA, pakka karne par skip hoga")
             sb.append(":\n").append(task).append("\n")
         }
         sb.append("\nPlan sahi lage to \"Plan pakka, kaam baanto\" dabao. " +
@@ -2131,15 +3237,15 @@ class MainActivity : Activity() {
     private fun showPlanFailed(master: Employee, rawReply: String) {
         pendingPlan = null
         planView.text = "Master " + master.name + " ka plan samajh nahi aaya " +
-            "(sahi JSON nahi mila), isliye koi kaam nahi baanta gaya.\n\n" +
+            "isliye koi kaam nahi baanta gaya.\n\n" +
             "Master ne ye bheja tha:\n\n" + rawReply +
             "\n\nChaho to \"Sabko wahi order bhejo\" dabao — wahi bada order " +
             "sab workers ko jayega aur final jawab master jodega. Ya order " +
             "badal kar dobara \"Master ko order do\" dabao."
         fallbackButton.visibility = View.VISIBLE
         planContainer.visibility = View.VISIBLE
-        updateActiveTask("plan samajh nahi aaya — fallback ka intezaar", rawReply)
-        statusView.text = "Plan samajh nahi aaya. Neeche wala fallback use karo ya dobara try karo."
+        updateActiveTask("plan samajh nahi aaya — tumhare chunav ka intezaar", rawReply)
+        statusView.text = "Plan samajh nahi aaya. Neeche wala button dabao ya dobara try karo."
     }
 
     private fun confirmPlan() {
@@ -2150,11 +3256,25 @@ class MainActivity : Activity() {
         pendingPlan = null
         planContainer.visibility = View.GONE
         workerReplies.clear()
-        flowStage = "working"
-        statusView.text = "Plan pakka. Kaam baanta ja raha hai..."
+        val pausedInPlan = plan.count { employeeById(it.first)?.paused == true }
         val jobs = plan.mapNotNull { (empId, task) ->
-            employeeById(empId)?.let { makeJob(it, task, tag = "worker") }
+            val emp = employeeById(empId)
+            if (emp == null || emp.paused) null
+            else makeJob(emp, task, tag = "worker", orderType = masterOrderType)
         }
+        if (jobs.isEmpty()) {
+            flowStage = "none"
+            updateActiveTask("fail — plan ke sab worker ruke hue the",
+                terminal = true)
+            statusView.text = "Plan ke sab worker ruke hue hain, kaam nahi " +
+                "gaya. Pehle unhe chalu karo, phir dobara order do."
+            notifyUser("Kaam nahi gaya", "Plan ke sab worker ruke hue the.")
+            return
+        }
+        flowStage = "working"
+        statusView.text = "Plan pakka. Kaam baanta ja raha hai..." +
+            if (pausedInPlan > 0) " (" + pausedInPlan +
+                " ruka worker skip ho gaya)" else ""
         updateActiveTask("chal raha hai — kaam baanta gaya")
         if (!enqueue(jobs)) {
             flowStage = "none"
@@ -2169,6 +3289,7 @@ class MainActivity : Activity() {
         updateActiveTask("ruka — plan radd kiya", "Plan radd ho gaya. Koi kaam nahi bheja gaya.",
             terminal = true)
         statusView.text = "Plan radd ho gaya. Koi kaam nahi bheja gaya."
+        notifyUser("Kaam ruka", "Plan radd ho gaya, koi kaam nahi bheja gaya.")
     }
 
     private fun fallbackSendAll() {
@@ -2181,9 +3302,14 @@ class MainActivity : Activity() {
         planContainer.visibility = View.GONE
         workerReplies.clear()
         flowStage = "working"
-        statusView.text = "Wahi order sab workers ko bheja ja raha hai..."
+        val pausedWorkers = employees.count {
+            it.id != master.id && it.paused && it.status != STATUS_LOGIN_NAHI
+        }
+        statusView.text = "Wahi order sab workers ko bheja ja raha hai..." +
+            if (pausedWorkers > 0) " (" + pausedWorkers +
+                " ruka worker skip ho gaya)" else ""
         val jobs = workers.map { makeJob(it, masterOrder, tag = "worker",
-            attachFile = true) }
+            attachFile = true, orderType = masterOrderType) }
         updateActiveTask("chal raha hai — wahi order sab workers ko gaya")
         if (enqueue(jobs)) {
             clearPendingFile()
@@ -2194,6 +3320,18 @@ class MainActivity : Activity() {
     }
 
     private fun sendFinalToMaster() {
+        val masterCheck = employeeById(masterId)
+        if (masterCheck != null && masterCheck.paused) {
+            flowStage = "none"
+            updateActiveTask("ruka — master ruka hua hai",
+                workerReplies.entries.joinToString("\n\n") { (id, reply) ->
+                    (employeeById(id)?.name ?: "Worker") + " ka jawab:\n" + reply
+                }, terminal = true)
+            statusView.text = "Master " + masterCheck.name + " ruka hua hai, " +
+                "final jawab nahi juda. Worker jawab neeche hai."
+            notifyUser("Kaam ruka", "Master ruka hua hai, final jawab nahi juda.")
+            return
+        }
         val master = employeeById(masterId) ?: run {
             flowStage = "none"
             statusView.text = "Master nahi mila, final jawab nahi juda. Worker jawab neeche hai."
@@ -2226,6 +3364,10 @@ class MainActivity : Activity() {
 
     // Queue khali hone par master flow ka agla kadam.
     private fun onQueueDrained() {
+        if (batchRunning && flowStage == "none") {
+            onBatchOrderDone()
+            return
+        }
         when (flowStage) {
             "planning" -> {
                 flowStage = "none"
@@ -2233,17 +3375,20 @@ class MainActivity : Activity() {
                 if (stopRequested) {
                     updateActiveTask("ruka — tumne roka", terminal = true)
                     statusView.text = "Rok diya gaya. Plan aage nahi badhega."
+                    notifyUser("Kaam ruka", "Master ka plan rok diya gaya.")
                     return
                 }
                 if (master == null) {
                     updateActiveTask("fail — master nahi mila", terminal = true)
                     statusView.text = "Master nahi mila. Dobara try karo."
+                    notifyUser("Kaam fail", "Master nahi mila.")
                     return
                 }
                 if (!lastOutcomeOk) {
                     updateActiveTask("fail — master se plan nahi aaya", terminal = true)
-                    statusView.text = "Master se plan nahi aaya. Upar wala error " +
+                    statusView.text = "Master se plan nahi aaya. Upar wali wajah " +
                         "dekho, sign-in/internet theek karke dobara \"Master ko order do\" dabao."
+                    notifyUser("Kaam fail", "Master se plan nahi aaya.")
                     return
                 }
                 val plan = parsePlan(lastOutcomeReply, master)
@@ -2262,12 +3407,14 @@ class MainActivity : Activity() {
                         }, terminal = true)
                     statusView.text = "Rok diya gaya. Jo jawab aa chuke hain woh " +
                         "neeche hain; final jawab nahi joda gaya."
+                    notifyUser("Kaam ruka", "Worker wala kaam rok diya gaya.")
                     return
                 }
                 if (workerReplies.isEmpty()) {
                     flowStage = "none"
                     updateActiveTask("fail — koi worker jawab nahi aaya", terminal = true)
                     statusView.text = "Koi worker jawab nahi aaya. Dobara try karo."
+                    notifyUser("Kaam fail", "Koi worker jawab nahi aaya.")
                     return
                 }
                 sendFinalToMaster()
@@ -2278,52 +3425,77 @@ class MainActivity : Activity() {
                     updateActiveTask("ruka — tumne roka",
                         workerReplies.values.joinToString("\n\n"), terminal = true)
                     statusView.text = "Rok diya gaya. Worker jawab neeche hain."
+                    notifyUser("Kaam ruka", "Final jawab judne se pehle rok diya gaya.")
                     return
                 }
                 if (lastOutcomeOk) {
                     finalReplyText = lastOutcomeReply
+                    val filesNote = tasks.firstOrNull { it.id == activeTaskId }
+                        ?.filesText ?: ""
                     updateActiveTask(
                         if (taskFailCount > 0) "pura — kuch hissa fail hua" else "pura",
                         lastOutcomeReply, terminal = true)
-                    finalBlock = "MASTER KA FINAL JAWAB:\n\n" + lastOutcomeReply
+                    finalBlock = "MASTER KA FINAL JAWAB:\n\n" + lastOutcomeReply +
+                        if (filesNote.isEmpty()) "" else "\n\n" + filesNote
                     renderResults()
                     statusView.text = "Ho gaya! Final jawab sabse upar hai, " +
                         "neeche har worker ka jawab naam ke saath hai."
+                    notifyUser("Kaam pura ho gaya",
+                        "Master ka final jawab taiyaar hai. App me Kaam tab dekho.")
                 } else {
                     finalBlock = "MASTER KA FINAL JAWAB nahi juda (master se " +
                         "jawab nahi aaya). Neeche har worker ka jawab hai — " +
-                        "\"Jawab copy karo\" se sab copy kar lo."
+                        "\"Jawab copy\" se sab copy kar lo."
                     renderResults()
                     updateActiveTask("fail — final jawab nahi juda",
                         workerReplies.entries.joinToString("\n\n") { (id, reply) ->
                             (employeeById(id)?.name ?: "Worker") + " ka jawab:\n" + reply
                         }, terminal = true)
                     statusView.text = "Final jawab nahi juda, par worker jawab neeche hai."
+                    notifyUser("Kaam fail", "Final jawab nahi juda, worker jawab app me hai.")
                 }
             }
             else -> {
                 val activeKind = tasks.firstOrNull { it.id == activeTaskId }?.kind
                 if (activeTaskOpen && (activeKind == "Direct order" ||
-                        activeKind == "Sabko order")) {
+                        activeKind == "Sabko order" || activeKind == "Follow-up")) {
                     val finalText = resultBlocks.values.joinToString("\n\n———\n\n")
                     when {
-                        stopRequested -> updateActiveTask("ruka — tumne roka",
-                            finalText, terminal = true)
-                        taskOkCount > 0 && taskFailCount > 0 ->
+                        stopRequested -> {
+                            updateActiveTask("ruka — tumne roka",
+                                finalText, terminal = true)
+                            notifyUser("Kaam ruka", "Order rok diya gaya.")
+                        }
+                        taskOkCount > 0 && taskFailCount > 0 -> {
                             updateActiveTask("pura — kuch hissa fail hua",
                                 finalText, terminal = true)
-                        taskOkCount > 0 -> updateActiveTask("pura", finalText,
-                            terminal = true)
-                        else -> updateActiveTask("fail", finalText, terminal = true)
+                            notifyUser("Kaam pura, kuch fail",
+                                "Kuch jawab aaye, kuch nahi. App me dekho.")
+                        }
+                        taskOkCount > 0 -> {
+                            updateActiveTask("pura", finalText, terminal = true)
+                            notifyUser("Kaam pura ho gaya",
+                                "Jawab taiyaar hai. App me Kaam tab dekho.")
+                        }
+                        else -> {
+                            updateActiveTask("fail", finalText, terminal = true)
+                            notifyUser("Kaam fail",
+                                "Jawab nahi aaya. App me wajah dekho.")
+                        }
                     }
                 }
-                statusView.text = if (stopRequested) {
-                    "Rok diya gaya. Jo jawab aa chuka hai woh neeche hai."
+                if (suppressDrainStatus) {
+                    suppressDrainStatus = false
                 } else {
-                    "Sab ho gaya. Jawab neeche hai."
+                    statusView.text = if (stopRequested) {
+                        "Rok diya gaya. Jo jawab aa chuka hai woh neeche hai."
+                    } else {
+                        "Sab ho gaya. Jawab neeche hai."
+                    }
                 }
             }
         }
+        refreshSetupGuide()
     }
 
     private fun copyFinal() {
@@ -2348,6 +3520,724 @@ class MainActivity : Activity() {
     }
 
 
+    // ---------- Batch ----------
+
+    private fun batchLinesRaw(): List<String> =
+        batchInput.text.toString().split("\n")
+
+    // Sahi/galat ginati: khaali line galat, 2000 akshar se lambi galat,
+    // 100 se zyada sahi order bhi galat (limit).
+    private fun checkBatchList(showOnly: Boolean): Pair<List<String>, Int> {
+        val valid = mutableListOf<String>()
+        var invalid = 0
+        var emptyCount = 0
+        var longCount = 0
+        var overCount = 0
+        for (raw in batchLinesRaw()) {
+            val line = raw.trim()
+            when {
+                line.isEmpty() -> { invalid++; emptyCount++ }
+                line.length > 2000 -> { invalid++; longCount++ }
+                valid.size >= 100 -> { invalid++; overCount++ }
+                else -> valid.add(line)
+            }
+        }
+        if (::batchCheckLabel.isInitialized) {
+            batchCheckLabel.text = "List check: " + valid.size + " sahi order, " +
+                invalid + " galat line" +
+                if (invalid > 0) " (khaali " + emptyCount + ", bahut lambi " +
+                    longCount + ", 100 se zyada " + overCount + ")" else "" +
+                ". Zyada se zyada 100 order chalenge."
+        }
+        if (showOnly) {
+            statusView.text = if (valid.isEmpty()) {
+                "Koi sahi order nahi hai. Har line me ek order likho."
+            } else {
+                valid.size.toString() + " sahi order taiyaar hain. " +
+                    "\"Batch shuru karo\" dabao."
+            }
+        }
+        return valid to invalid
+    }
+
+    private fun pickBatchFile() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                    "text/plain", "text/csv", "text/*"))
+            }
+            startActivityForResult(intent, REQ_PICK_BATCH)
+        } catch (e: Exception) {
+            statusView.text = "File chunne wala page nahi khula. Dobara try karo."
+        }
+    }
+
+    private fun readBatchFile(uri: Uri) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(512 * 1024 + 1)
+                var total = 0
+                while (total < buffer.size) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                }
+                buffer.copyOf(total)
+            } ?: throw Exception("file nahi khuli")
+            if (bytes.size > 512 * 1024) {
+                statusView.text = "List wali file bahut badi hai. Chhoti file chuno."
+                return
+            }
+            var text = String(bytes, Charsets.UTF_8)
+            // CSV ho to har line jaisi hai waisi ek order mani jayegi.
+            if (text.startsWith("\uFEFF")) text = text.substring(1)
+            batchInput.setText(text)
+            checkBatchList(showOnly = false)
+            statusView.text = "List dabbe me aa gayi. Check karke " +
+                "\"Batch shuru karo\" dabao."
+        } catch (e: Exception) {
+            statusView.text = "List wali file nahi padhi gayi. Dusri file chuno."
+        }
+    }
+
+    private fun startBatch() {
+        if (batchRunning) {
+            statusView.text = "Ek batch pehle se chal raha hai. Pehle woh " +
+                "pura ya band karo."
+            return
+        }
+        if (busy || updateDownloading) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return
+        }
+        val (valid, invalid) = checkBatchList(showOnly = false)
+        if (valid.isEmpty()) {
+            statusView.text = "Koi sahi order nahi hai. Har line me ek order likho."
+            return
+        }
+        if (invalid > 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Galat line chhod dein?")
+                .setMessage(invalid.toString() + " galat line chhod kar " +
+                    valid.size + " sahi order chalau?")
+                .setPositiveButton("Haan, chalao") { _, _ -> beginBatch(valid) }
+                .setNegativeButton("Nahi, theek karta hu", null)
+                .show()
+            return
+        }
+        beginBatch(valid)
+    }
+
+    private fun beginBatch(lines: List<String>) {
+        if (batchRunning || busy) return
+        batchLines = lines.toMutableList()
+        batchIndex = 0
+        batchDoneCount = 0
+        batchOkCount = 0
+        batchSkippedPaused = 0
+        batchFailedLines.clear()
+        batchRunning = true
+        batchPaused = false
+        stopRequested = false
+        refreshBatchUi()
+        statusView.text = "Batch shuru: kul " + batchLines.size + " order."
+        runNextBatchOrder()
+    }
+
+    private fun runNextBatchOrder() {
+        if (!batchRunning) return
+        if (batchPaused) {
+            refreshBatchUi()
+            statusView.text = "Batch ruka hai (pause). " + batchDoneCount +
+                "/" + batchLines.size + " hue. \"Batch phir chalao\" dabao."
+            return
+        }
+        if (batchIndex >= batchLines.size) {
+            finishBatch(stopped = false)
+            return
+        }
+        val order = batchLines[batchIndex]
+        val targets: List<Employee>
+        val targetName: String
+        val empIdForTask: String
+        when (batchTarget) {
+            "master" -> {
+                val master = employeeById(masterId)
+                if (master == null || master.paused ||
+                    master.status == STATUS_LOGIN_NAHI) {
+                    if (master != null && master.paused) batchSkippedPaused++
+                    failBatchOrderWithoutSending(order,
+                        if (master == null) "Master nahi chuna hai"
+                        else if (master.paused) "Master ruka hua hai"
+                        else "Master ka login nahi hai")
+                    return
+                }
+                targets = listOf(master)
+                targetName = master.name + " (Master, seedha)"
+                empIdForTask = master.id
+            }
+            "all" -> {
+                targets = employees.filter {
+                    it.status != STATUS_LOGIN_NAHI && !it.paused
+                }
+                batchSkippedPaused += employees.count {
+                    it.paused && it.status != STATUS_LOGIN_NAHI
+                }
+                if (targets.isEmpty()) {
+                    failBatchOrderWithoutSending(order,
+                        "Koi taiyaar employee nahi hai")
+                    return
+                }
+                targetName = targets.joinToString(", ") { it.name }
+                empIdForTask = ""
+            }
+            else -> {
+                val emp = selected()
+                if (emp == null || emp.paused ||
+                    emp.status == STATUS_LOGIN_NAHI) {
+                    if (emp != null && emp.paused) batchSkippedPaused++
+                    failBatchOrderWithoutSending(order,
+                        if (emp == null) "Employee nahi chuna hai"
+                        else if (emp.paused) emp.name + " ruka hua hai"
+                        else emp.name + " ka login nahi hai")
+                    return
+                }
+                targets = listOf(emp)
+                targetName = emp.name
+                empIdForTask = emp.id
+            }
+        }
+        addTask("Batch order", targetName, order, empIdForTask, selectedOrderType)
+        refreshBatchUi()
+        val jobs = targets.map {
+            makeJob(it, order, tag = "batch", orderType = selectedOrderType)
+        }
+        if (!enqueue(jobs)) {
+            updateActiveTask("fail — shuru nahi hua", terminal = true)
+            batchFailedLines.add(order)
+            batchDoneCount++
+            batchIndex++
+            refreshBatchUi()
+            handler.post { runNextBatchOrder() }
+        }
+    }
+
+    private fun failBatchOrderWithoutSending(order: String, why: String) {
+        addTask("Batch order", "—", order, "", selectedOrderType)
+        updateActiveTask("fail — " + why, why + ". Order nahi gaya.",
+            terminal = true)
+        batchFailedLines.add(order)
+        batchDoneCount++
+        batchIndex++
+        refreshBatchUi()
+        handler.post { runNextBatchOrder() }
+    }
+
+    private fun onBatchOrderDone() {
+        val finalText = resultBlocks.values.joinToString("\n\n———\n\n")
+        val order = if (batchIndex < batchLines.size) batchLines[batchIndex] else ""
+        when {
+            stopRequested -> {
+                updateActiveTask("ruka — tumne roka", finalText, terminal = true)
+                batchDoneCount++
+                batchIndex++
+                finishBatch(stopped = true)
+                return
+            }
+            taskOkCount > 0 && taskFailCount > 0 -> {
+                updateActiveTask("pura — kuch hissa fail hua", finalText,
+                    terminal = true)
+                batchOkCount++
+                if (order.isNotEmpty()) batchFailedLines.add(order)
+            }
+            taskOkCount > 0 -> {
+                updateActiveTask("pura", finalText, terminal = true)
+                batchOkCount++
+            }
+            else -> {
+                updateActiveTask("fail", finalText, terminal = true)
+                if (order.isNotEmpty()) batchFailedLines.add(order)
+            }
+        }
+        batchDoneCount++
+        batchIndex++
+        refreshBatchUi()
+        if (batchPaused) {
+            statusView.text = "Batch ruka hai (pause). " + batchDoneCount +
+                "/" + batchLines.size + " hue. \"Batch phir chalao\" dabao."
+            refreshBatchUi()
+            return
+        }
+        handler.post { runNextBatchOrder() }
+    }
+
+    private fun finishBatch(stopped: Boolean) {
+        batchRunning = false
+        batchPaused = false
+        val total = batchLines.size
+        val failCount = batchFailedLines.size
+        statusView.text = if (stopped) {
+            "Batch band ho gaya. " + batchDoneCount + "/" + total +
+                " order hue, " + failCount + " fail, " +
+                batchSkippedPaused + " ruke employee skip hue."
+        } else {
+            "Batch pura ho gaya: " + batchOkCount + "/" + total +
+                " sahi, " + failCount + " fail, " +
+                batchSkippedPaused + " ruke employee skip hue."
+        }
+        notifyUser(
+            if (stopped) "Batch ruka" else "Batch pura ho gaya",
+            batchOkCount.toString() + "/" + total + " sahi, " +
+                failCount + " fail.")
+        refreshBatchUi()
+    }
+
+    private fun toggleBatchPause() {
+        if (!batchRunning) {
+            statusView.text = "Batch chalu nahi hai."
+            return
+        }
+        batchPaused = !batchPaused
+        refreshBatchUi()
+        if (batchPaused) {
+            statusView.text = "Batch ruk jayega — chal raha order pura hoga, " +
+                "baaki line me ruk jayenge."
+        } else {
+            statusView.text = "Batch phir chal raha hai."
+            if (!busy) runNextBatchOrder()
+        }
+    }
+
+    private fun stopBatchFromUi() {
+        if (!batchRunning && !busy) {
+            statusView.text = "Batch chalu nahi hai."
+            return
+        }
+        stopFlow()
+    }
+
+    private fun retryFailedBatch() {
+        if (batchRunning || busy) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return
+        }
+        if (batchFailedLines.isEmpty()) {
+            statusView.text = "Fail wala koi order nahi hai."
+            return
+        }
+        val lines = batchFailedLines.toList()
+        batchInput.setText(lines.joinToString("\n"))
+        beginBatch(lines)
+    }
+
+    private fun refreshBatchUi() {
+        if (!::batchLabel.isInitialized) return
+        batchLabel.text = when {
+            batchRunning && batchPaused ->
+                "Batch ruka hai (pause): " + batchDoneCount + "/" +
+                    batchLines.size + " hue. Type: " + selectedOrderType
+            batchRunning ->
+                "Batch chal raha hai: " + batchDoneCount + "/" +
+                    batchLines.size + " hue. Type: " + selectedOrderType
+            batchLines.isNotEmpty() ->
+                "Pichhla batch: " + batchDoneCount + "/" + batchLines.size +
+                    " hue, " + batchOkCount + " sahi."
+            else -> "Batch abhi chalu nahi hai. Type: " + selectedOrderType +
+                " (Order hisse se badlo)"
+        }
+        if (::batchPauseButton.isInitialized) {
+            batchPauseButton.text =
+                if (batchPaused) "Batch phir chalao" else "Batch roko (pause)"
+            batchPauseButton.isEnabled = batchRunning
+            batchPauseButton.alpha = if (batchRunning) 1f else 0.45f
+        }
+        if (::batchFailedLabel.isInitialized) {
+            batchFailedLabel.text = if (batchFailedLines.isEmpty()) ""
+                else "Fail wale order (" + batchFailedLines.size + "):\n" +
+                    batchFailedLines.joinToString("\n") { "• " + it.take(80) }
+        }
+        if (::batchRetryButton.isInitialized) {
+            batchRetryButton.visibility =
+                if (!batchRunning && batchFailedLines.isNotEmpty()) View.VISIBLE
+                else View.GONE
+        }
+    }
+
+    // ---------- Muse profile file (asal) ----------
+
+    private fun profileEmployeeOrError(): Employee? {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle employee chuno."
+            return null
+        }
+        if (busy || updateDownloading) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return null
+        }
+        if (emp.status == STATUS_LOGIN_NAHI) {
+            val msg = emp.name + " ka login nahi hai. Pehle sign-in karo, " +
+                "phir profile file padho/save karo."
+            statusView.text = msg
+            if (::detailProfileStatus.isInitialized) detailProfileStatus.text = msg
+            return null
+        }
+        return emp
+    }
+
+    private fun profileRead() {
+        val emp = profileEmployeeOrError() ?: return
+        detailProfileStatus.text = detailProfilePath + " Muse se padh raha hu..."
+        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_read",
+            profilePath = detailProfilePath)))
+    }
+
+    private fun profileWrite() {
+        val emp = profileEmployeeOrError() ?: return
+        val content = detailProfileInput.text.toString()
+        if (content.toByteArray(Charsets.UTF_8).size > 200 * 1024) {
+            val msg = "Text bahut bada hai (200 KB se zyada). Chhota karke save karo."
+            statusView.text = msg
+            detailProfileStatus.text = msg
+            return
+        }
+        detailProfileStatus.text = detailProfilePath + " Muse par save ho raha hai..."
+        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_write",
+            profilePath = detailProfilePath, profileContent = content)))
+    }
+
+    private fun profileListSkills() {
+        val emp = profileEmployeeOrError() ?: return
+        detailProfileStatus.text = "Skills list Muse se la raha hu..."
+        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_list",
+            profilePath = "workspace/custom-skills")))
+    }
+
+    private fun skillPathOrError(): String? {
+        val name = detailSkillInput.text.toString().trim()
+        val ok = name.isNotEmpty() && name != "." && name != ".." &&
+            name.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '-' }
+        if (!ok) {
+            val msg = "Skill ka sahi naam likho (akshar, number, _ . -), jese my-skill."
+            statusView.text = msg
+            detailProfileStatus.text = msg
+            return null
+        }
+        return "workspace/custom-skills/" + name + "/SKILL.md"
+    }
+
+    private fun skillRead() {
+        val emp = profileEmployeeOrError() ?: return
+        val path = skillPathOrError() ?: return
+        detailProfilePath = path
+        refreshProfilePathLabel()
+        detailProfileStatus.text = path + " Muse se padh raha hu..."
+        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_read",
+            profilePath = path)))
+    }
+
+    private fun skillWrite() {
+        val emp = profileEmployeeOrError() ?: return
+        val path = skillPathOrError() ?: return
+        detailProfilePath = path
+        refreshProfilePathLabel()
+        profileWrite()
+    }
+
+    private fun handleProfileResult(emp: Employee, obj: JSONObject) {
+        val mode = obj.optString("profileMode")
+        val path = obj.optString("path")
+        when (mode) {
+            "profile_read" -> {
+                val content = obj.optString("content")
+                if (::detailProfileInput.isInitialized) {
+                    detailProfileInput.setText(content)
+                }
+                val msg = path + " padh liya (" +
+                    content.toByteArray(Charsets.UTF_8).size + " byte). " +
+                    "Badal kar \"Muse par save karo\" dabao."
+                detailProfileStatus.text = msg
+                statusView.text = emp.name + " ki " + path + " padh li."
+            }
+            "profile_write" -> {
+                val verified = obj.optBoolean("verified")
+                val msg = if (verified) {
+                    path + " Muse par save ho gaya aur wapas padh kar " +
+                        "pakka bhi kar liya ✓"
+                } else {
+                    path + " save bheja, par wapas padh kar pakka nahi hua. " +
+                        "\"Muse se padho\" dabakar dekho."
+                }
+                detailProfileStatus.text = msg
+                statusView.text = msg
+            }
+            "profile_list" -> {
+                val names = mutableListOf<String>()
+                val arr = obj.optJSONArray("entries")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optString(i)
+                        if (name.isNotEmpty()) names.add(name)
+                    }
+                }
+                if (::detailSkillsContainer.isInitialized) {
+                    detailSkillsContainer.removeAllViews()
+                    if (names.isEmpty()) {
+                        detailSkillsContainer.addView(label(
+                            "Koi skill nahi mili. Neeche naam likh kar nayi " +
+                                "skill save kar sakte ho."))
+                    }
+                    for (name in names) {
+                        val b = button(name, track = false) {
+                            detailSkillInput.setText(name)
+                            detailProfileStatus.text = name +
+                                " chuna. \"Skill padho\" dabao."
+                        }
+                        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                        b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                        val blp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT)
+                        blp.topMargin = dp(6)
+                        detailSkillsContainer.addView(b, blp)
+                    }
+                }
+                val msg = "Skills list aa gayi: " + names.size + " skill."
+                detailProfileStatus.text = msg
+                statusView.text = emp.name + " ki " + msg
+            }
+        }
+    }
+
+    // ---------- Backup ZIP ----------
+
+    private fun backupJsonFor(emp: Employee): JSONObject {
+        val history = JSONArray()
+        for (task in tasks.filter { taskMatchesEmployee(it, emp) }) {
+            history.put(JSONObject().apply {
+                put("id", task.id)
+                put("time", task.timeMs)
+                put("kind", task.kind)
+                put("target", task.target)
+                put("order", task.order)
+                put("status", task.status)
+                put("final", task.finalText)
+                put("empId", task.empId)
+                put("choices", JSONArray(task.choices))
+                put("code", task.code)
+                put("orderType", task.orderType)
+                put("favorite", task.favorite)
+                put("filesText", task.filesText)
+            })
+        }
+        return JSONObject().apply {
+            put("app", "Muse Team")
+            put("backupVersion", 1)
+            put("employee", JSONObject().apply {
+                put("name", emp.name)
+                put("handle", emp.handle)
+                put("role", emp.role)
+                put("note", emp.note)
+                put("paused", emp.paused)
+            })
+            put("history", history)
+        }
+    }
+
+    private fun startBackupSave() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle employee chuno."
+            return
+        }
+        try {
+            val jsonText = backupJsonFor(emp).toString(2)
+            val baos = ByteArrayOutputStream()
+            ZipOutputStream(baos).use { zip ->
+                zip.putNextEntry(ZipEntry("backup.json"))
+                zip.write(jsonText.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("README.txt"))
+                zip.write(("Muse Team backup: " + emp.name + "\n" +
+                    "Isme login, password ya sign-in nahi hai.\n" +
+                    "Wapas lane par naya employee bane to sign-in dobara " +
+                    "karna hoga.\n").toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            pendingBackupBytes = baos.toByteArray()
+            val safeName = emp.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE, safeName + "-backup.zip")
+            }
+            startActivityForResult(intent, REQ_SAVE_BACKUP)
+        } catch (e: Exception) {
+            statusView.text = "Backup nahi bana. Dobara try karo."
+        }
+    }
+
+    private fun pickBackupFile() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                    "application/zip", "application/json", "text/plain"))
+            }
+            startActivityForResult(intent, REQ_PICK_BACKUP)
+        } catch (e: Exception) {
+            statusView.text = "File chunne wala page nahi khula. Dobara try karo."
+        }
+    }
+
+    private fun readBackupFile(uri: Uri) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(5 * 1024 * 1024 + 1)
+                var total = 0
+                while (total < buffer.size) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                }
+                buffer.copyOf(total)
+            } ?: throw Exception("file nahi khuli")
+            if (bytes.size > 5 * 1024 * 1024) {
+                statusView.text = "Backup file bahut badi hai."
+                return
+            }
+            var jsonText: String? = null
+            if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() &&
+                bytes[1] == 'K'.code.toByte()) {
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        if (entry.name.endsWith(".json")) {
+                            jsonText = String(zip.readBytes(), Charsets.UTF_8)
+                            break
+                        }
+                        entry = zip.nextEntry
+                    }
+                }
+            } else {
+                jsonText = String(bytes, Charsets.UTF_8)
+            }
+            val text = jsonText
+            if (text == null) {
+                statusView.text = "Backup me data nahi mila. Sahi ZIP/JSON chuno."
+                return
+            }
+            val obj = JSONObject(text)
+            val empObj = obj.optJSONObject("employee")
+            val name = empObj?.optString("name")?.trim() ?: ""
+            if (empObj == null || name.isEmpty()) {
+                statusView.text = "Ye sahi backup file nahi lagti."
+                return
+            }
+            val existing = employees.firstOrNull {
+                it.name.equals(name, ignoreCase = true)
+            }
+            if (existing != null) {
+                AlertDialog.Builder(this)
+                    .setTitle(name + " pehle se hai")
+                    .setMessage("Backup wala data kya karu? Purane par likhne " +
+                        "se uska handle/role/note badal jayega aur purane kaam " +
+                        "jud jayenge. Login waisa hi rahega.")
+                    .setPositiveButton("Purane par likho") { _, _ ->
+                        applyBackup(obj, existing, newName = null)
+                    }
+                    .setNegativeButton("Naya naam se jodo") { _, _ ->
+                        var candidate = name + " (backup)"
+                        var n = 2
+                        while (employees.any {
+                                it.name.equals(candidate, ignoreCase = true)
+                            }) {
+                            candidate = name + " (backup " + n + ")"
+                            n++
+                        }
+                        applyBackup(obj, null, newName = candidate)
+                    }
+                    .setNeutralButton("Radd karo", null)
+                    .show()
+            } else {
+                applyBackup(obj, null, newName = name)
+            }
+        } catch (e: Exception) {
+            statusView.text = "Backup nahi padha gaya. Sahi ZIP/JSON file chuno."
+        }
+    }
+
+    private fun applyBackup(obj: JSONObject, existing: Employee?, newName: String?) {
+        val empObj = obj.optJSONObject("employee") ?: return
+        val emp: Employee
+        if (existing != null) {
+            emp = existing
+        } else {
+            emp = createEmployee(newName ?: empObj.optString("name")) ?: return
+            employees.add(emp)
+        }
+        emp.handle = empObj.optString("handle", emp.handle)
+        emp.role = empObj.optString("role", emp.role)
+        emp.note = empObj.optString("note", emp.note)
+        emp.paused = empObj.optBoolean("paused", emp.paused)
+        // Handle duplicate ho jaye to khali kar do, galat pehchan na bane.
+        if (emp.handle.isNotEmpty() && employees.any {
+                it.id != emp.id && it.handle.equals(emp.handle, ignoreCase = true)
+            }) {
+            emp.handle = ""
+        }
+        val history = obj.optJSONArray("history")
+        var added = 0
+        if (history != null) {
+            for (i in 0 until history.length()) {
+                val o = history.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                if (id.isNotEmpty() && tasks.any { it.id == id }) continue
+                val choices = mutableListOf<String>()
+                val ca = o.optJSONArray("choices")
+                if (ca != null) {
+                    for (j in 0 until ca.length()) {
+                        val v = ca.optString(j)
+                        if (v.isNotEmpty()) choices.add(v)
+                    }
+                }
+                tasks.add(TaskRecord(
+                    id = if (id.isEmpty()) UUID.randomUUID().toString() else id,
+                    timeMs = o.optLong("time", 0L),
+                    kind = o.optString("kind", ""),
+                    target = o.optString("target", ""),
+                    order = o.optString("order", ""),
+                    status = o.optString("status", ""),
+                    finalText = o.optString("final", ""),
+                    empId = emp.id,
+                    choices = choices,
+                    code = o.optString("code", ""),
+                    orderType = o.optString("orderType", "Chat"),
+                    favorite = o.optBoolean("favorite", false),
+                    filesText = o.optString("filesText", "")))
+                added++
+            }
+        }
+        tasks.sortByDescending { it.timeMs }
+        while (tasks.size > 200) tasks.removeAt(tasks.size - 1)
+        selectedId = emp.id
+        saveEmployees()
+        saveTasks()
+        refreshList()
+        refreshApprovalList()
+        refreshHistory()
+        openEmployeeDetail(emp)
+        statusView.text = if (existing != null) {
+            emp.name + " par backup lag gaya. " + added +
+                " purane kaam jude. Login waisa hi hai."
+        } else {
+            emp.name + " backup se jud gaya. " + added +
+                " purane kaam jude. Ab uska sign-in dobara karna hoga — " +
+                "bada \"Sign-in karo\" dabao."
+        }
+    }
+
     // ---------- File jodna / final share-save ----------
 
     private fun pickFile() {
@@ -2371,7 +4261,7 @@ class MainActivity : Activity() {
         pendingFileMime = ""
         pendingFileB64 = ""
         if (::fileLabel.isInitialized) {
-            fileLabel.text = "File: koi file nahi judi hai."
+            fileLabel.text = "File: koi file nahi judi hai. (2 MB tak jud sakti hai)"
         }
         if (manual) statusView.text = "Judi hui file hat gayi."
     }
@@ -2391,7 +4281,7 @@ class MainActivity : Activity() {
         try {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Muse4AI Mobile final jawab")
+                putExtra(Intent.EXTRA_SUBJECT, "Muse Team final jawab")
                 putExtra(Intent.EXTRA_TEXT, text)
             }
             startActivity(Intent.createChooser(intent, "Final jawab share karo"))
@@ -2428,6 +4318,22 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || uri == null) return
         when (requestCode) {
             REQ_PICK_FILE -> readPickedFile(uri)
+            REQ_PICK_BATCH -> readBatchFile(uri)
+            REQ_PICK_BACKUP -> readBackupFile(uri)
+            REQ_SAVE_BACKUP -> {
+                try {
+                    val data = pendingBackupBytes
+                        ?: throw Exception("backup taiyaar nahi hai")
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(data)
+                    } ?: throw Exception("file nahi khuli")
+                    pendingBackupBytes = null
+                    statusView.text = "Backup ZIP save ho gaya. Isme login " +
+                        "ya password nahi hai."
+                } catch (e: Exception) {
+                    statusView.text = "Backup save nahi hua. Dobara try karo."
+                }
+            }
             REQ_SAVE_TXT -> {
                 try {
                     contentResolver.openOutputStream(uri)?.use { out ->
@@ -2486,7 +4392,7 @@ class MainActivity : Activity() {
                 buffer.copyOf(total)
             } ?: throw Exception("file nahi khuli")
             if (bytes.size > MAX_FILE_BYTES) {
-                statusView.text = "File bahut badi hai. 1 MB se chhoti file chuno."
+                statusView.text = "File bahut badi hai. 2 MB se chhoti file chuno."
                 return
             }
             if (bytes.isEmpty()) {
@@ -2623,7 +4529,7 @@ class MainActivity : Activity() {
                 if (old.exists()) old.delete()
             }
             val request = DownloadManager.Request(Uri.parse(apkUrl))
-                .setTitle("Muse4AI Mobile update")
+                .setTitle("Muse Team update")
                 .setDescription("Naya version download ho raha hai")
                 .setNotificationVisibility(
                     DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -2775,7 +4681,15 @@ class MainActivity : Activity() {
         private const val KEY_TASKS = "tasks_v1"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_TXT = 4102
-        private const val MAX_FILE_BYTES = 1024 * 1024
+        private const val REQ_PICK_BATCH = 4103
+        private const val REQ_SAVE_BACKUP = 4104
+        private const val REQ_PICK_BACKUP = 4105
+        private const val REQ_NOTIF = 4106
+        private const val KEY_NOTIF_ON = "notif_on"
+        private const val KEY_NOTIF_ASKED = "notif_asked"
+        private const val KEY_ONBOARDING_DONE = "onboarding_done"
+        private const val NOTIF_CHANNEL = "kaam_khabar"
+        private const val MAX_FILE_BYTES = 2 * 1024 * 1024
         private const val STATUS_UNKNOWN = "unknown"
         private const val STATUS_LOGIN_HAI = "login_hai"
         private const val STATUS_LOGIN_NAHI = "login_nahi"
@@ -2784,6 +4698,47 @@ class MainActivity : Activity() {
         private const val VERSION_JSON_URL =
             "https://raw.githubusercontent.com/indianequipments092-commits/" +
                 "muse4ai_for_mobile/main/mobile/version.json"
+
+
+        private const val GUIDE_TEXT =
+            "TEAM TAB\n" +
+            "Employee matlab ek Muse account. Card tap karo to uska page " +
+            "khulega. Login hai to \"Open karo\" button aayega, login nahi " +
+            "to bada \"Sign-in karo\" aayega.\n\n" +
+            "KAAM TAB — ORDER\n" +
+            "Order likho, type chuno (Chat/Image/Video), \"Master ko order " +
+            "do\" dabao. Master plan banayega, tum pakka karo, phir final " +
+            "jawab sabse upar aayega. Ek employee ko ya sabko bhi bhej " +
+            "sakte ho. File jodna \"Aur option\" me hai (2 MB tak).\n\n" +
+            "KAAM TAB — BATCH\n" +
+            "Bahut saare order ek list me do, har line me ek order, zyada " +
+            "se zyada 100. List check karo, kis ko jayein chuno, shuru " +
+            "karo. Beech me pause aur band bhi hota hai. Fail wale phir " +
+            "chala sakte ho.\n\n" +
+            "KAAM TAB — LIBRARY\n" +
+            "Purane sab kaam yaha hain. Khojo, type se chhano, star lagao " +
+            "(star wale upar), tap karke final jawab dekho, follow-up do " +
+            "ya wahi kaam phir chalao.\n\n" +
+            "APPROVAL TAB\n" +
+            "Koi kaam Allow par ruka ho to yaha dikhega. Page khol kar " +
+            "Allow tum khud dabaaoge — app khud Allow nahi kar sakta.\n\n" +
+            "EMPLOYEE PAGE\n" +
+            "Pehchan hisse me role, handle (@naam) aur note hai. Muse " +
+            "profile file hisse me asal Identity/Soul/Memory aur Skills " +
+            "padh-badal sakte ho. Backup hisse me ZIP backup banta hai " +
+            "aur wapas aata hai — login/password backup me kabhi nahi " +
+            "jata. Khatra hisse me employee roko (pause) ya hatao hai. " +
+            "Ruka employee ko order nahi jata.\n\n" +
+            "IMAGE/VIDEO FILE\n" +
+            "Image/Video order par file banti hai. File ka naam jawab me " +
+            "dikhega; preview app me nahi hai, file employee ke Muse " +
+            "page par milegi (Open karo).\n\n" +
+            "NOTIFICATION\n" +
+            "Kaam pura, fail, ruka ya approval ruka lage to khabar aati " +
+            "hai. Settings me band/chalu kar sakte ho.\n\n" +
+            "GINATI\n" +
+            "Employee page par aaj ke kaam ginati app ki hai, Muse ka " +
+            "quota nahi."
 
         // Desktop ke window.__msg API par chalta hai (gatewayPage.ts),
         // bilkul step-1 jaisa. %ORDER%/%SESSION%/%MODE% app bhar deta hai.
@@ -2796,13 +4751,78 @@ class MainActivity : Activity() {
               var fileName = %FILE_NAME%;
               var fileMime = %FILE_MIME%;
               var fileB64 = %FILE_B64%;
+              var profilePath = %PROFILE_PATH%;
+              var profileContent = %PROFILE_CONTENT%;
               function send(o) { AndroidBridge.onResult(JSON.stringify(o)); }
               function progress(m) { AndroidBridge.onProgress(m); }
               function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+              function turnFiles(turn) {
+                var out = [];
+                var files = (turn && turn.files) || [];
+                for (var i = 0; i < files.length; i++) {
+                  var f = files[i] || {};
+                  out.push({
+                    path: String(f.path || ''),
+                    mime: String(f.mime || ''),
+                    byteLen: Number(f.byteLen || 0),
+                    name: String(f.name || '')
+                  });
+                }
+                return out;
+              }
+              function bytesToText(bytes) {
+                return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+              }
+              function textToB64(text) {
+                var bytes = new TextEncoder().encode(text);
+                var bin = '';
+                for (var i = 0; i < bytes.length; i += 0x8000) {
+                  bin += String.fromCharCode.apply(
+                    null, bytes.subarray(i, i + 0x8000));
+                }
+                return { b64: btoa(bin), byteLen: bytes.length };
+              }
+              async function readProfileFile(path) {
+                var maxBytes = 200 * 1024;
+                var start = await window.__msg.pfsReadStart(path, maxBytes, 30000);
+                if (!start || !start.fid) {
+                  var st = start ? start.status : null;
+                  if (st === 404) {
+                    throw new Error('file nahi mili: ' + path +
+                      ' (shayad abhi bani nahi hai)');
+                  }
+                  throw new Error('file nahi khuli: ' + path +
+                    (st ? ' (status ' + st + ')' : ''));
+                }
+                if (start.length && start.length > maxBytes) {
+                  try { window.__msg.fileDone(start.fid); } catch (e) {}
+                  throw new Error('file bahut badi hai (200 KB se zyada): ' + path);
+                }
+                var bytes = [];
+                for (var i = 0; i < 50; i++) {
+                  var piece = await window.__msg.fileNext(start.fid, 30000);
+                  if (piece && piece.b64) {
+                    var bin = atob(piece.b64);
+                    for (var j = 0; j < bin.length; j++) {
+                      bytes.push(bin.charCodeAt(j));
+                    }
+                    if (bytes.length > maxBytes) {
+                      try { window.__msg.fileDone(start.fid); } catch (e) {}
+                      throw new Error('file bahut badi hai (200 KB se zyada): ' + path);
+                    }
+                  }
+                  if (!piece || piece.done) break;
+                  if (piece.reset) {
+                    throw new Error('file padhte time ruk gayi: ' + path);
+                  }
+                }
+                try { window.__msg.fileDone(start.fid); } catch (e) {}
+                return bytesToText(bytes);
+              }
               (async function () {
                 try {
                   if (!window.__msg) {
-                    send({ ok: false, step: 'inject', message: 'gateway bundle load nahi hua' });
+                    send({ ok: false, step: 'inject', message: 'Muse se judne wala hissa load nahi hua' });
                     return;
                   }
                   progress('Muse se connect ho raha hai...');
@@ -2814,6 +4834,64 @@ class MainActivity : Activity() {
                   }
                   if (mode === 'probe') {
                     send({ ok: true, probeOnly: true });
+                    return;
+                  }
+                  if (mode === 'profile_read') {
+                    progress('Profile file padh raha hu...');
+                    var content = await readProfileFile(profilePath);
+                    send({ ok: true, profile: true, profileMode: 'profile_read',
+                           path: profilePath, content: content });
+                    return;
+                  }
+                  if (mode === 'profile_write') {
+                    progress('Profile file save ho rahi hai...');
+                    var enc = textToB64(profileContent);
+                    if (enc.byteLen > 200 * 1024) {
+                      send({ ok: false, step: 'profile',
+                             message: 'text bahut bada hai (200 KB se zyada)' });
+                      return;
+                    }
+                    var makeParent = profilePath.indexOf('workspace/custom-skills/') === 0;
+                    var wr = await window.__msg.pfs('write', {
+                      path: profilePath, b64: enc.b64,
+                      append: false, makeParent: makeParent
+                    });
+                    if (!wr || !wr.ok) {
+                      send({ ok: false, step: 'profile',
+                             message: 'save nahi hua: ' +
+                               ((wr && wr.message) || (wr && wr.code) || 'wajah nahi mili') });
+                      return;
+                    }
+                    var verified = false;
+                    try {
+                      var back = await readProfileFile(profilePath);
+                      verified = (back === profileContent);
+                    } catch (e) { verified = false; }
+                    send({ ok: true, profile: true, profileMode: 'profile_write',
+                           path: profilePath, verified: verified });
+                    return;
+                  }
+                  if (mode === 'profile_list') {
+                    progress('Skills list la raha hu...');
+                    var lr = await window.__msg.pfs('list', { path: profilePath });
+                    if (!lr || !lr.ok) {
+                      if (lr && lr.code === 'not_found') {
+                        send({ ok: true, profile: true, profileMode: 'profile_list',
+                               path: profilePath, entries: [] });
+                        return;
+                      }
+                      send({ ok: false, step: 'profile',
+                             message: 'skills list nahi aayi: ' +
+                               ((lr && lr.message) || (lr && lr.code) || 'wajah nahi mili') });
+                      return;
+                    }
+                    var names = [];
+                    (lr.entries || []).forEach(function (e) {
+                      if (e && e.name) names.push(String(e.name));
+                    });
+                    names.sort();
+                    send({ ok: true, profile: true, profileMode: 'profile_list',
+                           path: profilePath, entries: names });
                     return;
                   }
                   if (mode === 'approval') {
@@ -2886,38 +4964,46 @@ class MainActivity : Activity() {
                   }
                   progress('Order gaya. Jawab ka wait kar raha hu...');
                   var lastText = '';
+                  var lastFiles = [];
                   for (var j = 0; j < 60; j++) {
                     await sleep(3000);
                     var h = await window.__msg.history(sessionId, 20);
                     if (h.status === 200 && h.history && h.history.turns &&
                         h.history.turns.length) {
                       var turn = h.history.turns[h.history.turns.length - 1];
+                      var files = turnFiles(turn);
+                      if (files.length) lastFiles = files;
                       if (turn.assistant && turn.assistant.text) {
                         lastText = turn.assistant.text;
-                        if (turn.assistant.final || turn.status === 'completed') {
-                          var ch = [];
-                          if (turn.choices) {
-                            turn.choices.forEach(function (c) {
-                              (c.options || []).forEach(function (o) { ch.push(o); });
-                            });
-                          }
-                          send({ ok: true, sessionId: sessionId, reply: lastText,
-                                 choices: ch });
-                          return;
+                      }
+                      var doneTurn = (turn.assistant && turn.assistant.final) ||
+                        turn.status === 'completed';
+                      if (doneTurn && (lastText || files.length)) {
+                        var ch = [];
+                        if (turn.choices) {
+                          turn.choices.forEach(function (c) {
+                            (c.options || []).forEach(function (o) { ch.push(o); });
+                          });
                         }
+                        send({ ok: true, sessionId: sessionId, reply: lastText,
+                               choices: ch, files: files });
+                        return;
                       }
                     }
                   }
-                  if (lastText) {
+                  if (lastText || lastFiles.length) {
                     send({ ok: true, sessionId: sessionId, reply: lastText,
+                           files: lastFiles,
                            note: 'jawab aaya par final status time par nahi mila' });
                   } else {
                     send({ ok: false, step: 'wait', sessionId: sessionId,
                            message: '3 minute me jawab nahi aaya' });
                   }
                 } catch (e) {
-                  send({ ok: false, step: 'exception',
-                         message: String((e && e.message) || e) });
+                  var msg = String((e && e.message) || e);
+                  var stepName = (mode && mode.indexOf('profile_') === 0)
+                    ? 'profile' : 'exception';
+                  send({ ok: false, step: stepName, message: msg });
                 }
               })();
             })();

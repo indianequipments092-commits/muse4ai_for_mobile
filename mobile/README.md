@@ -1,4 +1,4 @@
-# Muse4AI Mobile (0.8-minimal: Design 7 Minimal Saada look)
+# Muse Team (0.9-sab: step 6 sab ek sath, shuru se easy)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -88,7 +88,7 @@ Step 2 me employee layer hai:
   ko jane wale har order/subtask ke saath note hidayat bankar khud
   jud jayegi. Note khali karke lagane se note hat jati hai.
 - **File jodna:** "File jodo" se phone se .txt, .md, .csv, .json,
-  .pdf ya image (1 MB tak) chuno — file sach me attachment bankar
+  .pdf ya image (2 MB tak) chuno — file sach me attachment bankar
   agle order ke saath jati hai (gateway ka inline file item).
   Master ko order doge to file master ko jayegi; "Sabko bhejo" par
   har employee ko jayegi. File ek order ke baad khud hat jati hai.
@@ -125,6 +125,64 @@ bilkul bacha rehta hai; data save karne ka tareeka nahi badla.
   istemal ki madad aur app ke baare me jaankari.
 - Sign-in pehle ki tarah poori screen par khulta hai.
 
+
+## Step 6 (0.9-sab): sab ek sath, pura app shuru se easy
+
+App ka naam ab **Muse Team** hai, naya hara icon hai. Design 7
+Minimal Saada look waisa hi hai. Sabse bada badlav: app shuru se
+easy hai — setup adhoora ho to Kaam tab par step-guide dikhti hai
+(1 Employee jodo, 2 Sign-in karo, 3 Master chuno, 4 Order do), jo
+ho gaya woh tick, agla step ek bada button. Setup pura hote hi
+guide gayab, seedha order wala screen. Har screen par ek main
+kaam, baaki cheezein band hisso/sub-tab me chhupi hain.
+
+- **Login hai to Open button:** employee ka sign-in ho gaya ho to
+  "Sign-in karo" button nahi dikhta, uski jagah "Open karo" aata
+  hai jo usi employee ka Muse page kholta hai. Login na ho tabhi
+  bada Sign-in dikhta hai. Dobara sign-in band "Aur" hisse me hai.
+  Wapas aane par login haal khud check ho jata hai.
+- **Order type:** Chat / Image / Video chuno. Image/Video par order
+  ke saath "image/video banao, file bhejo" wali hidayat khud judti
+  hai — direct, sabko, master aur batch sab par. Jawab me file ka
+  naam/path dikhta hai; preview app me nahi hai, file Muse page
+  par milegi (Open karo).
+- **Batch:** Kaam tab ke Batch hisse me har line ek order, ya
+  .txt/.csv file chuno. "List check karo" sahi/galat ginati deta
+  hai (khaali ya 2000 akshar se lambi line galat, zyada se zyada
+  100 order). Kis ko jayein: chuna employee, Master seedha (plan
+  bina) ya sabko. Ek-ek karke chalta hai, ginati dikhti hai,
+  pause/resume aur band hota hai, fail wale alag list me aate
+  hain aur phir chal sakte hain. Har batch order history me apna
+  kaam banta hai. History ab 200 tak rehti hai.
+- **Library:** Kaam tab ke Library hisse me purane kaam — khojo,
+  type filter (Sab/Chat/Image/Video), star lagao (star wale upar),
+  hatao confirm ke saath, tap karke task page.
+- **Muse profile file (asal):** employee page ke band hisse me
+  Identity/Soul/Memory aur Skills asal Muse se padho aur wahi
+  save karo (save ke baad wapas padh kar pakka hota hai). 200 KB
+  se bada text save nahi hoga.
+- **Backup ZIP:** employee ka naam/handle/role/note/ruka-haal aur
+  uske purane kaam ZIP me save karo, backup se wapas lao. Naam
+  pehle se ho to puchega: purane par likho ya naya naam se jodo.
+  Login/password/sign-in backup me bilkul nahi jata; naya
+  employee bane to sign-in dobara karna hoga.
+- **Handle/avatar:** @handle lagao (duplicate nahi chalega), har
+  employee ka rang wala gol avatar naam ke pehle akshar ke saath.
+- **Roko/chalu (pause):** ruka employee ko order nahi jata;
+  sabko/batch/master me woh skip hota hai aur ginati me bataya
+  jata hai. Master ruka ho to master order par saaf error.
+- **Ginati:** employee page par aaj ke kaam aur aakhri kaam kab —
+  ye app ki ginati hai, Muse ka quota nahi.
+- **Notification:** kaam pura/fail/ruka ya approval ruka lage to
+  khabar. Pehli baar ijazat Hinglish me samjha kar mangi jati hai;
+  mana karo to bhi app chalega. Settings me on/off hai.
+- **Pehli baar hidayat + Guide:** pehli baar 4 chhoti screen,
+  phir seedha step-guide par. Settings me bada Guide band hisse
+  me hai.
+- **File 2 MB tak** jud sakti hai (pehle 1 MB thi).
+- Purana data (employee, login, master, role, note, history)
+  update par bilkul bacha rehta hai; naye field purane data me
+  khali/default se shuru hote hain.
 
 ## Kaise kaam karta hai
 
