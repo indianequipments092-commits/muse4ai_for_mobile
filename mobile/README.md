@@ -1,4 +1,4 @@
-# Muse4AI Mobile (step 4: approval list + history + note + file)
+# Muse4AI Mobile (step 5: Muse4AI jaisa tab wala UI)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -95,6 +95,35 @@ Step 2 me employee layer hai:
 - **Final share/save:** "Final share karo" se final jawab share
   sheet se bhejo, "Final .txt save karo" se phone me .txt file
   save karo.
+
+
+## Step 5: Muse4AI jaisa UI (tab, employee page, task page)
+
+Ek lambi screen ki jagah ab Muse4AI ke sidebar jaisa neeche tab wala
+UI hai — **Team, Kaam, Approval, Settings**, har tab apni screen.
+Update par purana data (employee, login, master, role, note, history)
+bilkul bacha rehta hai; data save karne ka tareeka nahi badla.
+
+- **Team tab:** employee card list (naam, ★ MASTER, role, login haal,
+  note hai/nahi). Card tap karne par **employee page** khulta hai:
+  sign-in, login check, master banao, role, note, naam badlo, nayi
+  chat, hatao, aur wahi se order bhejne Kaam tab par jao. Naya
+  employee yahi judta hai.
+- **Kaam tab:** order dabba, file jodo, Master ko / is employee ko /
+  sabko order, plan preview-confirm, Roko, jawab aur copy/share/save.
+  Choice aaye to option button yahi dikhte hain; dabane par wohi jawab
+  employee ko usi chat me jata hai. Neeche purane kaam ki list hai.
+- **Task page:** purane kaam par tap karne se khulta hai — kaam ka
+  code (K-1234 jaisa), time, kis ko gaya, status, order, final jawab,
+  choice button, follow-up dabba (usi employee/master ki purani chat
+  me jata hai; chat na ho to saaf error), **Phir chalao** (wahi order
+  dobara usi tareeke se), final copy/share.
+- **Approval tab:** step-4 wali approval list ab apni screen par.
+  Tab par ruke hue approval ki ginati bhi dikhti hai (last check se).
+  Kaam chalte time Kaam tab par ● nishan dikhta hai.
+- **Settings tab:** version, update check, history saaf karo,
+  istemal ki madad aur app ke baare me jaankari.
+- Sign-in pehle ki tarah poori screen par khulta hai.
 
 
 ## Kaise kaam karta hai

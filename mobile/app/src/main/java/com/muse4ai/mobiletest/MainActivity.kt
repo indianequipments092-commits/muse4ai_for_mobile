@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.app.AlertDialog
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.net.Uri
 import android.os.Build
@@ -50,6 +52,9 @@ import java.util.Locale
 import java.util.UUID
 
 /**
+ * Step 5: Muse4AI jaisa tab wala UI (Team / Kaam / Approval / Settings),
+ * employee card+page, task page. Data keys step-4 wale hi hain, isliye
+ * update par employee/login/master/role/note/history sab bache rehte hain.
  * Step 4: approval list + task history + employee note + file.
  * Step 3: employee + master layer.
  *
@@ -94,7 +99,12 @@ class MainActivity : Activity() {
         val target: String,
         val order: String,
         var status: String,
-        var finalText: String = ""
+        var finalText: String = "",
+        // Step 5 ke naye field; purani history me ye nahi hain, isliye
+        // load karte time default milta hai — purana data nahi udta.
+        var empId: String = "",
+        var choices: List<String> = emptyList(),
+        var code: String = ""
     )
 
     // tag: direct / probe / approval_check / master_plan / worker / master_final
@@ -114,8 +124,6 @@ class MainActivity : Activity() {
     private lateinit var listContainer: LinearLayout
     private lateinit var nameInput: EditText
     private lateinit var orderInput: EditText
-    private lateinit var roleInput: EditText
-    private lateinit var noteInput: EditText
     private lateinit var fileLabel: TextView
     private lateinit var approvalContainer: LinearLayout
     private lateinit var historyContainer: LinearLayout
@@ -150,6 +158,23 @@ class MainActivity : Activity() {
     private var pendingFileMime = ""
     private var pendingFileB64 = ""
     private var pendingSaveText = ""
+    // Step 5 tab UI
+    private var currentTab = "kaam"
+    private val tabPages = LinkedHashMap<String, View>()
+    private val tabButtons = LinkedHashMap<String, Button>()
+    private lateinit var detailContainer: LinearLayout
+    private lateinit var detailTitle: TextView
+    private lateinit var detailInfo: TextView
+    private lateinit var detailNameInput: EditText
+    private lateinit var detailRoleInput: EditText
+    private lateinit var detailNoteInput: EditText
+    private lateinit var taskContainer: LinearLayout
+    private lateinit var taskTitle: TextView
+    private lateinit var taskBody: TextView
+    private lateinit var taskFollowInput: EditText
+    private lateinit var taskChoiceContainer: LinearLayout
+    private lateinit var choiceContainer: LinearLayout
+    private var openTaskId: String? = null
 
     private val queue = ArrayDeque<Job>()
     private var busy = false
@@ -207,11 +232,11 @@ class MainActivity : Activity() {
         refreshList()
         refreshApprovalList()
         refreshHistory()
-        noteInput.setText(selected()?.note ?: "")
+        showTab("kaam")
         statusView.text = when {
             employees.size == 1 && employees[0].profileName == null ->
                 "Pehla employee taiyaar hai — step-1 wala login isi me hai.\n" +
-                    "Order likho aur \"Is employee ko bhejo\" dabao, ya naya employee jodo."
+                    "Kaam tab me order likho, ya Team tab me naya employee jodo."
             else -> "Employee chuno, sign-in karo, phir order bhejo."
         }
         if (!multiProfileSupported) {
@@ -248,9 +273,6 @@ class MainActivity : Activity() {
     private fun refreshActionStates() {
         val enabled = !busy && !updateDownloading
         for (b in actionButtons) b.isEnabled = enabled
-        for (i in 0 until listContainer.childCount) {
-            listContainer.getChildAt(i).isEnabled = enabled
-        }
         if (::approvalContainer.isInitialized) {
             for (i in 0 until approvalContainer.childCount) {
                 val rowView = approvalContainer.getChildAt(i) as? ViewGroup ?: continue
@@ -261,6 +283,7 @@ class MainActivity : Activity() {
             }
         }
         if (::stopButton.isInitialized) stopButton.isEnabled = busy
+        refreshTabBadges()
     }
 
     private fun row(vararg buttons: Button): LinearLayout =
@@ -271,120 +294,136 @@ class MainActivity : Activity() {
             }
         }
 
-    private fun buildUi() {
-        // Do alag full-screen mode: employee screen aur sign-in screen.
-        // Ek time par sirf ek dikhta hai, isliye sign-in wala WebView
-        // kabhi neeche chhoti patti me nahi dabta — woh poori screen
-        // par khulta hai aur aaram se scroll hota hai.
-        val root = FrameLayout(this)
-        val employeeRoot = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+    // Card jaisa dabba: gol kone, halka rang, saaf kinara.
+    private fun cardBackground(fill: Int, stroke: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(fill)
+            setStroke(dp(1), stroke)
         }
-        // Employee screen scroll hoti hai: keyboard khulne par bhi
-        // order dabba aur bhejne wale button dab kar gayab nahi hote,
-        // upar-neeche karke sab tak pahuncha ja sakta hai.
-        val employeeScroll = ScrollView(this).apply {
+
+    private fun sectionTitle(text: String): TextView =
+        label(text, 18f, Color.BLACK).apply { setTypeface(typeface, Typeface.BOLD) }
+
+    private fun tabPage(): Pair<ScrollView, LinearLayout> {
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        }
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(employeeRoot, ViewGroup.LayoutParams(
+            addView(inner, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        employeeContainer = employeeScroll
-        root.addView(employeeScroll, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        return scroll to inner
+    }
 
-        employeeRoot.addView(label("Muse4AI Mobile — Approval + Master + Employee", 20f, Color.BLACK))
-        statusView = label("")
-        employeeRoot.addView(statusView)
-
-        employeeRoot.addView(label("Employee list (tap karke chuno):"))
-        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val listScroll = ScrollView(this).apply {
-            addView(listContainer)
-            setOnTouchListener { v, _ ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
+    private fun showTab(tab: String) {
+        currentTab = tab
+        for ((name, page) in tabPages) {
+            page.visibility = if (name == tab) View.VISIBLE else View.GONE
         }
-        employeeRoot.addView(listScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(132)))
+        refreshTabBadges()
+    }
 
+    // Badge sirf sachhi ginati se: chal raha kaam aur last approval
+    // check me ruke lage employee. Andaz wala badge nahi.
+    private fun refreshTabBadges() {
+        if (tabButtons.isEmpty()) return
+        val ruke = approvalStates.values.count { it.contains("ruka") }
+        val labels = mapOf(
+            "team" to "Team",
+            "kaam" to if (busy) "Kaam ●" else "Kaam",
+            "approval" to if (ruke > 0) "Approval ($ruke)" else "Approval",
+            "settings" to "Settings"
+        )
+        for ((name, btn) in tabButtons) {
+            btn.text = labels[name] ?: name
+            val active = name == currentTab
+            btn.setTypeface(btn.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            btn.setTextColor(if (active) Color.WHITE else Color.DKGRAY)
+            btn.background = cardBackground(
+                if (active) Color.rgb(33, 90, 160) else Color.rgb(232, 236, 242),
+                Color.rgb(180, 190, 205))
+        }
+    }
+
+    private fun buildUi() {
+        // Step 5: Muse4AI ke sidebar jaisa neeche tab wala UI —
+        // Team / Kaam / Approval / Settings, har tab apni screen.
+        // Sign-in aur employee/task page upar full-screen khulte hain.
+        val root = FrameLayout(this)
+        val mainRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(247, 248, 251))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(4))
+        }
+        header.addView(label("Muse4AI Mobile", 22f, Color.BLACK).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        statusView = label("")
+        header.addView(statusView)
+        mainRoot.addView(header)
+
+        val tabContent = FrameLayout(this)
+        mainRoot.addView(tabContent, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // ---- TEAM tab: employee card list + naya employee ----
+        val (teamScroll, teamRoot) = tabPage()
+        teamRoot.addView(sectionTitle("Team — employee list"))
+        teamRoot.addView(label("Card par tap karo to employee ka page khulega: " +
+            "sign-in, master, role, note, order — sab wahi."))
+        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        teamRoot.addView(listContainer)
+        teamRoot.addView(sectionTitle("Naya employee jodo"))
         nameInput = EditText(this).apply {
             hint = "Naye employee ka naam, jese MH12"
             setSingleLine(true)
         }
-        employeeRoot.addView(nameInput)
-        employeeRoot.addView(row(
-            button("Employee jodo") { addEmployee() },
-            button("Naam badlo") { renameSelected() }
-        ))
-        employeeRoot.addView(row(
-            button("Sign-in karo") { openSignIn() },
-            button("Login check") { queueProbe() }
-        ))
-        employeeRoot.addView(row(
-            button("Nayi chat") { resetChat() },
-            button("Employee hatao") { confirmRemove() }
-        ))
+        teamRoot.addView(nameInput)
+        teamRoot.addView(row(button("Employee jodo") { addEmployee() }))
+        tabContent.addView(teamScroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabPages["team"] = teamScroll
 
-        // Approval list: sab employee ek jagah. Gateway se pakka
-        // approval card hai ya nahi ye nahi pata chalta; app sachhe
-        // signal (choice/status) dikhata hai, pakka page par dikhega.
-        employeeRoot.addView(label("Approval list — sab employee ek jagah:", 16f, Color.BLACK))
-        employeeRoot.addView(label(
-            "Allow wala tap tumhara hi rahega, employee ke Muse page par. " +
-                "Pakka approval card hai ya nahi, ye page kholne par dikhega."))
-        approvalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        employeeRoot.addView(approvalContainer)
-        employeeRoot.addView(row(
-            button("Approval check karo") { queueApprovalCheck() }
-        ))
-
+        // ---- KAAM tab: order composer + plan + jawab + purane kaam ----
+        val (kaamScroll, kaamRoot) = tabPage()
+        kaamRoot.addView(sectionTitle("Kaam — order do"))
         masterLabel = label("", 16f, Color.BLACK)
-        employeeRoot.addView(masterLabel)
-        employeeRoot.addView(row(
-            button("Chune hue ko Master banao") { makeSelectedMaster() },
-            button("Role lagao") { setRoleSelected() }
-        ))
-        roleInput = EditText(this).apply {
-            hint = "Chune hue employee ka role, jese Scriptwriter (khali = role hatao)"
-            setSingleLine(true)
-        }
-        employeeRoot.addView(roleInput)
-        noteInput = EditText(this).apply {
-            hint = "Chune hue employee ki note/yaad (order ke saath khud judegi)"
-            minLines = 2
-        }
-        employeeRoot.addView(noteInput)
-        employeeRoot.addView(row(
-            button("Note lagao") { setNoteSelected() }
-        ))
-
+        kaamRoot.addView(masterLabel)
         orderInput = EditText(this).apply {
             hint = "Order likho, jese: aaj ka kaam batao"
-            minLines = 2
+            minLines = 3
         }
-        employeeRoot.addView(orderInput)
+        kaamRoot.addView(orderInput)
         fileLabel = label("File: koi file nahi judi hai.")
-        employeeRoot.addView(fileLabel)
-        employeeRoot.addView(row(
+        kaamRoot.addView(fileLabel)
+        kaamRoot.addView(row(
             button("File jodo") { pickFile() },
             button("File hatao") { clearPendingFile(manual = true) }
         ))
-        employeeRoot.addView(row(
+        kaamRoot.addView(row(
             button("Master ko order do") { startMasterOrder() },
             button("Roko", track = false) { stopFlow() }.also { stopButton = it }
         ))
-        employeeRoot.addView(row(
+        kaamRoot.addView(row(
             button("Is employee ko bhejo") { sendToSelected() },
             button("Sabko bhejo") { sendToAll() }
         ))
+        kaamRoot.addView(label("Chuna hua employee Team tab ke card se badalta hai."))
 
         // Plan preview: master ka plan yaha dikhta hai; user pakka kare
         // tabhi subtask jate hain. Parse fail ho to fallback button dikhta hai.
         planContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            background = cardBackground(Color.rgb(255, 248, 225), Color.rgb(220, 190, 110))
+            setPadding(dp(12), dp(8), dp(12), dp(12))
         }
         planView = TextView(this).apply {
             textSize = 16f
@@ -399,14 +438,20 @@ class MainActivity : Activity() {
         ))
         fallbackButton = button("Sabko wahi order bhejo") { fallbackSendAll() }
         planContainer.addView(fallbackButton)
-        employeeRoot.addView(planContainer)
+        kaamRoot.addView(planContainer)
 
+        // Choice aaya ho to option button yaha dikhte hain.
+        choiceContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        kaamRoot.addView(choiceContainer)
+
+        kaamRoot.addView(sectionTitle("Jawab"))
         resultView = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.BLACK)
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setTextIsSelectable(true)
             text = "Jawab yaha aayega."
+            background = cardBackground(Color.WHITE, Color.rgb(205, 212, 222))
         }
         resultScroll = ScrollView(this).apply {
             addView(resultView)
@@ -415,34 +460,204 @@ class MainActivity : Activity() {
                 false
             }
         }
-        employeeRoot.addView(resultScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
-        employeeRoot.addView(row(
+        kaamRoot.addView(resultScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(260)))
+        kaamRoot.addView(row(
             button("Final jawab copy karo") { copyFinal() },
             button("Jawab copy karo") { copyResults() }
         ))
-        employeeRoot.addView(row(
+        kaamRoot.addView(row(
             button("Final share karo") { shareFinal() },
             button("Final .txt save karo") { saveFinalTxt() }
         ))
-        employeeRoot.addView(label("Purane kaam (tap karke final jawab dekho):", 16f, Color.BLACK))
+        kaamRoot.addView(sectionTitle("Purane kaam"))
+        kaamRoot.addView(label("Tap karke task page kholo: final jawab, " +
+            "follow-up aur phir chalana wahi milega."))
         historyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val historyScroll = ScrollView(this).apply {
-            addView(historyContainer)
-            setOnTouchListener { v, _ ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
-        }
-        employeeRoot.addView(historyScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
-        employeeRoot.addView(row(
-            button("History saaf karo") { confirmClearHistory() }
+        kaamRoot.addView(historyContainer)
+        tabContent.addView(kaamScroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabPages["kaam"] = kaamScroll
+
+        // ---- APPROVAL tab ----
+        val (approvalScroll, approvalRoot) = tabPage()
+        approvalRoot.addView(sectionTitle("Approval — sab employee ek jagah"))
+        approvalRoot.addView(label(
+            "Allow wala tap tumhara hi rahega, employee ke Muse page par. " +
+                "Pakka approval card hai ya nahi, ye page kholne par dikhega."))
+        approvalRoot.addView(row(
+            button("Approval check karo") { queueApprovalCheck() }
         ))
-        employeeRoot.addView(row(
+        approvalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        approvalRoot.addView(approvalContainer)
+        tabContent.addView(approvalScroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabPages["approval"] = approvalScroll
+
+        // ---- SETTINGS tab ----
+        val (settingsScroll, settingsRoot) = tabPage()
+        settingsRoot.addView(sectionTitle("Settings"))
+        settingsRoot.addView(label("Version: " + appVersionName() +
+            " (automatic update chalu hai — naya version aane par app khud batayega)"))
+        settingsRoot.addView(row(
             button("Update check karo") { checkForUpdate(manual = true) }
         ))
+        settingsRoot.addView(row(
+            button("History saaf karo") { confirmClearHistory() }
+        ))
+        settingsRoot.addView(sectionTitle("Kaise istemal karein"))
+        settingsRoot.addView(label(
+            "1. Team tab me employee jodo, card tap karke uska sign-in karo.\n" +
+                "2. Ek employee ko Master (boss) banao.\n" +
+                "3. Kaam tab me bada order likh kar \"Master ko order do\" dabao.\n" +
+                "4. Master ka plan dekho, sahi lage to \"Plan pakka\" dabao.\n" +
+                "5. Final jawab sabse upar aayega; purane kaam neeche milenge.\n" +
+                "6. Approval tab me ruka kaam dekho, page khol kar Allow karo."))
+        settingsRoot.addView(sectionTitle("App ke baare me"))
+        settingsRoot.addView(label(
+            "Ye phone par Muse4AI jaisa app hai. Har employee ek alag Muse " +
+                "account hai, login alag-alag profile me rehta hai, account mix " +
+                "nahi hote. App password kabhi nahi maangta, kabhi store nahi karta. " +
+                "Master bhi ek signed-in Muse account hi hai — koi API key nahi."))
+        tabContent.addView(settingsScroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabPages["settings"] = settingsScroll
 
+        // ---- Neeche tab bar ----
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(6), dp(8), dp(10))
+            setBackgroundColor(Color.WHITE)
+        }
+        for ((name, text) in listOf(
+            "team" to "Team", "kaam" to "Kaam",
+            "approval" to "Approval", "settings" to "Settings")) {
+            val b = Button(this).apply {
+                this.text = text
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setOnClickListener { showTab(name) }
+            }
+            tabButtons[name] = b
+            val lp = LinearLayout.LayoutParams(0, dp(52), 1f)
+            lp.setMargins(dp(3), 0, dp(3), 0)
+            tabBar.addView(b, lp)
+        }
+        mainRoot.addView(tabBar)
+        employeeContainer = mainRoot
+        root.addView(mainRoot, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- Employee page (full-screen overlay) ----
+        detailContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setBackgroundColor(Color.rgb(247, 248, 251))
+            visibility = View.GONE
+        }
+        val detailScrollInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val detailScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(detailScrollInner, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        detailContainer.addView(detailScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        detailTitle = sectionTitle("Employee")
+        detailScrollInner.addView(detailTitle)
+        detailInfo = label("")
+        detailScrollInner.addView(detailInfo)
+        detailScrollInner.addView(row(
+            button("Sign-in karo") { openSignIn() },
+            button("Login check") { queueProbe() }
+        ))
+        detailScrollInner.addView(row(
+            button("Master banao") { makeSelectedMaster() },
+            button("Is employee ko order bhejo") {
+                showTab("kaam")
+                closeEmployeeDetail()
+                statusView.text = (selected()?.name ?: "Employee") +
+                    " chuna hai. Order likh kar \"Is employee ko bhejo\" dabao."
+            }
+        ))
+        detailScrollInner.addView(label("Role (jese Scriptwriter, khali = role hatao):"))
+        detailRoleInput = EditText(this).apply { setSingleLine(true) }
+        detailScrollInner.addView(detailRoleInput)
+        detailScrollInner.addView(row(button("Role lagao") { setRoleSelected() }))
+        detailScrollInner.addView(label("Note/yaad (har order ke saath khud judegi):"))
+        detailNoteInput = EditText(this).apply { minLines = 2 }
+        detailScrollInner.addView(detailNoteInput)
+        detailScrollInner.addView(row(button("Note lagao") { setNoteSelected() }))
+        detailScrollInner.addView(label("Naam badlo:"))
+        detailNameInput = EditText(this).apply { setSingleLine(true) }
+        detailScrollInner.addView(detailNameInput)
+        detailScrollInner.addView(row(
+            button("Naam badlo") { renameSelected() },
+            button("Nayi chat") { resetChat() }
+        ))
+        detailScrollInner.addView(row(
+            button("Employee hatao") { confirmRemove() }
+        ))
+        detailContainer.addView(button("Wapas jao", track = false) {
+            closeEmployeeDetail()
+        })
+        root.addView(detailContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- Task page (full-screen overlay) ----
+        taskContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setBackgroundColor(Color.rgb(247, 248, 251))
+            visibility = View.GONE
+        }
+        val taskScrollInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val taskScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(taskScrollInner, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        taskContainer.addView(taskScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        taskTitle = sectionTitle("Kaam")
+        taskScrollInner.addView(taskTitle)
+        taskBody = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.BLACK)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextIsSelectable(true)
+            background = cardBackground(Color.WHITE, Color.rgb(205, 212, 222))
+        }
+        taskScrollInner.addView(taskBody)
+        taskChoiceContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        taskScrollInner.addView(taskChoiceContainer)
+        taskScrollInner.addView(label("Follow-up (usi employee/master ko jayega):"))
+        taskFollowInput = EditText(this).apply {
+            hint = "Follow-up likho"
+            minLines = 2
+        }
+        taskScrollInner.addView(taskFollowInput)
+        taskScrollInner.addView(row(
+            button("Follow-up bhejo") { sendTaskFollowUp() },
+            button("Phir chalao") { runTaskAgain() }
+        ))
+        taskScrollInner.addView(row(
+            button("Final jawab copy karo") { copyTaskFinal() },
+            button("Final share karo") { shareTaskFinal() }
+        ))
+        taskContainer.addView(button("Wapas jao", track = false) {
+            closeTaskPage()
+        })
+        root.addView(taskContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- Sign-in screen (full-screen, waisa hi jaisa pehle) ----
         signInContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -464,9 +679,178 @@ class MainActivity : Activity() {
         // Gateway wala WebView hamesha chhupa rahega: robots wala lamba
         // text screen par kabhi nahi dikhega.
         hiddenHolder = FrameLayout(this).apply { visibility = View.INVISIBLE }
-        employeeRoot.addView(hiddenHolder, LinearLayout.LayoutParams(dp(2), dp(2)))
+        root.addView(hiddenHolder, FrameLayout.LayoutParams(dp(2), dp(2)))
 
         setContentView(root)
+        showTab(currentTab)
+    }
+
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    // ---------- Employee page ----------
+
+    private fun openEmployeeDetail(emp: Employee) {
+        selectedId = emp.id
+        saveEmployees()
+        refreshList()
+        detailTitle.text = (if (emp.id == masterId) "★ " else "") + emp.name +
+            if (emp.id == masterId) " (Master)" else ""
+        detailInfo.text = "Login haal: " + statusText(emp) +
+            "\nRole: " + if (emp.role.isEmpty()) "(koi role nahi)" else emp.role +
+            "\nNote: " + if (emp.note.isEmpty()) "(koi note nahi)" else emp.note +
+            "\nChat: " + if (emp.sessionId.isNullOrEmpty()) "abhi koi chat nahi"
+            else "purani chat chal rahi hai"
+        detailRoleInput.setText(emp.role)
+        detailNoteInput.setText(emp.note)
+        detailNameInput.setText(emp.name)
+        detailContainer.visibility = View.VISIBLE
+    }
+
+    private fun closeEmployeeDetail() {
+        if (::detailContainer.isInitialized) detailContainer.visibility = View.GONE
+    }
+
+    // ---------- Task page ----------
+
+    private fun openTaskPage(task: TaskRecord) {
+        openTaskId = task.id
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+        taskTitle.text = (if (task.code.isNotEmpty()) task.code + " • " else "") +
+            task.kind
+        taskBody.text = "Time: " + fmt.format(Date(task.timeMs)) +
+            "\nKis ko: " + task.target +
+            "\nStatus: " + task.status +
+            "\n\nOrder:\n" + task.order +
+            "\n\nFinal jawab:\n" +
+            if (task.finalText.isBlank()) "(final jawab nahi aaya)" else task.finalText
+        taskFollowInput.text.clear()
+        renderChoiceButtons(taskChoiceContainer, task.empId, task.choices)
+        taskContainer.visibility = View.VISIBLE
+    }
+
+    private fun closeTaskPage() {
+        if (::taskContainer.isInitialized) taskContainer.visibility = View.GONE
+        openTaskId = null
+    }
+
+    private fun openTask(): TaskRecord? = tasks.firstOrNull { it.id == openTaskId }
+
+    private fun copyTaskFinal() {
+        val task = openTask() ?: return
+        if (task.finalText.isBlank()) {
+            statusView.text = "Is kaam ka final jawab nahi hai."
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Purana final jawab", task.finalText))
+        statusView.text = "Purana final jawab copy ho gaya."
+    }
+
+    private fun shareTaskFinal() {
+        val task = openTask() ?: return
+        if (task.finalText.isBlank()) {
+            statusView.text = "Share karne ke liye final jawab nahi hai."
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Muse4AI Mobile final jawab")
+                putExtra(Intent.EXTRA_TEXT, task.finalText)
+            }
+            startActivity(Intent.createChooser(intent, "Final jawab share karo"))
+        } catch (e: Exception) {
+            statusView.text = "Share wala page nahi khula: " +
+                (e.message ?: "wajah nahi mili")
+        }
+    }
+
+    // Wahi order dobara chalao, usi tareeke se jis se pehle gaya tha.
+    private fun runTaskAgain() {
+        val task = openTask() ?: return
+        if (busy || updateDownloading) {
+            statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+            return
+        }
+        closeTaskPage()
+        showTab("kaam")
+        orderInput.setText(task.order)
+        when (task.kind) {
+            "Master order" -> startMasterOrder()
+            "Sabko order" -> sendToAll()
+            else -> {
+                val emp = employeeById(task.empId)
+                if (emp != null) {
+                    selectedId = emp.id
+                    saveEmployees()
+                    refreshList()
+                }
+                sendToSelected()
+            }
+        }
+    }
+
+    private fun sendTaskFollowUp() {
+        val task = openTask() ?: return
+        val text = taskFollowInput.text.toString().trim()
+        if (text.isEmpty()) {
+            statusView.text = "Pehle follow-up likho."
+            return
+        }
+        val emp = employeeById(task.empId) ?: selected()
+        if (emp == null) {
+            statusView.text = "Employee nahi mila. Team tab se employee chuno, " +
+                "phir Kaam tab se naya order bhejo."
+            return
+        }
+        if (emp.sessionId.isNullOrEmpty()) {
+            statusView.text = emp.name + " ki koi purani chat nahi hai, isliye " +
+                "follow-up nahi jayega. Kaam tab se naya order bhejo."
+            return
+        }
+        closeTaskPage()
+        showTab("kaam")
+        addTask("Follow-up", emp.name, text, emp.id)
+        if (!enqueue(listOf(makeJob(emp, text, tag = "direct")))) {
+            updateActiveTask("fail — shuru nahi hua", terminal = true)
+        }
+    }
+
+    // Choice ke option button: tap karne par wohi jawab employee ko
+    // usi chat me jata hai.
+    private fun renderChoiceButtons(
+        container: LinearLayout, empId: String, choices: List<String>
+    ) {
+        container.removeAllViews()
+        if (choices.isEmpty()) return
+        container.addView(label("Choice aaya hai — ek option dabao, " +
+            "wohi jawab employee ko jayega:", 16f, Color.BLACK))
+        for (choice in choices) {
+            val b = button(choice, track = false) {
+                val emp = employeeById(empId) ?: selected()
+                if (emp == null) {
+                    statusView.text = "Employee nahi mila. Team tab se chuno."
+                    return@button
+                }
+                if (busy || updateDownloading) {
+                    statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
+                    return@button
+                }
+                closeTaskPage()
+                showTab("kaam")
+                choiceContainer.removeAllViews()
+                addTask("Follow-up", emp.name, choice, emp.id)
+                if (!enqueue(listOf(makeJob(emp, choice, tag = "direct")))) {
+                    updateActiveTask("fail — shuru nahi hua", terminal = true)
+                }
+            }
+            container.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
     }
 
     // ---------- Employee data ----------
@@ -547,46 +931,67 @@ class MainActivity : Activity() {
     }
 
     private fun refreshList() {
+        if (!::listContainer.isInitialized) return
         listContainer.removeAllViews()
         if (employees.isEmpty()) {
-            listContainer.addView(label("Koi employee nahi hai. Naam likh kar jodo."))
-            return
+            listContainer.addView(label("Koi employee nahi hai. Neeche naam likh kar jodo."))
         }
         for (emp in employees) {
-            val marker = (if (emp.id == selectedId) "▶ " else "") +
-                (if (emp.id == masterId) "★ MASTER " else "")
-            val rolePart = if (emp.role.isNotEmpty()) " (" + emp.role + ")" else ""
-            val b = button(marker + emp.name + rolePart + " — " + statusText(emp), track = false) {
-                selectedId = emp.id
-                saveEmployees()
-                refreshList()
-                if (::noteInput.isInitialized) noteInput.setText(emp.note)
-                statusView.text = emp.name + " chuna gaya. " +
-                    if (emp.status == STATUS_LOGIN_HAI) "Order bhejo."
-                    else "Pehle sign-in karo, phir order bhejo."
+            val isMaster = emp.id == masterId
+            val isSelected = emp.id == selectedId
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = cardBackground(
+                    when {
+                        isMaster -> Color.rgb(255, 243, 205)
+                        isSelected -> Color.rgb(222, 235, 252)
+                        else -> Color.WHITE
+                    },
+                    if (isSelected) Color.rgb(33, 90, 160) else Color.rgb(205, 212, 222))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { openEmployeeDetail(emp) }
             }
-            listContainer.addView(b, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            card.addView(label(
+                (if (isMaster) "★ MASTER  " else "") + emp.name +
+                    if (isSelected) "  (chuna hua)" else "",
+                18f, Color.BLACK).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(2))
+            })
+            card.addView(label(
+                "Login: " + statusText(emp) +
+                    "  •  Role: " + if (emp.role.isEmpty()) "koi nahi" else emp.role +
+                    "  •  Note: " + if (emp.note.isEmpty()) "nahi hai" else "hai"
+            ).apply { setPadding(0, 0, 0, 0) })
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.bottomMargin = dp(10)
+            listContainer.addView(card, lp)
         }
-        val master = employeeById(masterId)
-        masterLabel.text = if (master == null) {
-            "Master: koi nahi chuna. Employee chuno aur \"Chune hue ko Master banao\" dabao."
-        } else {
-            "★ Master (boss): " + master.name +
-                (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
-                " — baaki sab worker hain."
+        if (::masterLabel.isInitialized) {
+            val master = employeeById(masterId)
+            masterLabel.text = if (master == null) {
+                "Master: koi nahi chuna. Team tab me card tap karke " +
+                    "\"Master banao\" dabao."
+            } else {
+                "★ Master (boss): " + master.name +
+                    (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
+                    " — baaki sab worker hain."
+            }
         }
         refreshActionStates()
     }
-
 
     private fun setNoteSelected() {
         val emp = selected() ?: run {
             statusView.text = "Pehle list se employee chuno."
             return
         }
-        emp.note = noteInput.text.toString().trim()
+        emp.note = detailNoteInput.text.toString().trim()
         saveEmployees()
+        openEmployeeDetail(emp)
         statusView.text = if (emp.note.isEmpty()) emp.name + " ki note hat gayi."
             else emp.name + " ki note lag gayi. Har order ke saath khud judegi."
     }
@@ -630,6 +1035,7 @@ class MainActivity : Activity() {
             rowView.addView(openButton)
             approvalContainer.addView(rowView)
         }
+        refreshTabBadges()
     }
 
     private fun queueApprovalCheck() {
@@ -664,7 +1070,20 @@ class MainActivity : Activity() {
                     target = o.optString("target", ""),
                     order = o.optString("order", ""),
                     status = o.optString("status", ""),
-                    finalText = o.optString("final", "")
+                    finalText = o.optString("final", ""),
+                    empId = o.optString("empId", ""),
+                    choices = run {
+                        val ca = o.optJSONArray("choices")
+                        val list = mutableListOf<String>()
+                        if (ca != null) {
+                            for (j in 0 until ca.length()) {
+                                val v = ca.optString(j)
+                                if (v.isNotEmpty()) list.add(v)
+                            }
+                        }
+                        list
+                    },
+                    code = o.optString("code", "")
                 ))
             }
         } catch (e: Exception) {
@@ -692,15 +1111,22 @@ class MainActivity : Activity() {
                 put("order", task.order)
                 put("status", task.status)
                 put("final", task.finalText)
+                put("empId", task.empId)
+                put("choices", JSONArray(task.choices))
+                put("code", task.code)
             })
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putString(KEY_TASKS, arr.toString()).apply()
     }
 
-    private fun addTask(kind: String, target: String, order: String) {
+    private fun addTask(kind: String, target: String, order: String,
+                        empId: String = "") {
+        val now = System.currentTimeMillis()
         val task = TaskRecord(UUID.randomUUID().toString(),
-            System.currentTimeMillis(), kind, target, order, "chal raha hai")
+            now, kind, target, order, "chal raha hai",
+            empId = empId,
+            code = "K-" + String.format(Locale.US, "%04d", (now / 1000) % 10000))
         tasks.add(0, task)
         while (tasks.size > 50) tasks.removeAt(tasks.size - 1)
         activeTaskId = task.id
@@ -731,39 +1157,14 @@ class MainActivity : Activity() {
         val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
         for (task in tasks) {
             val shortOrder = task.order.replace("\n", " ").take(60)
-            val title = fmt.format(Date(task.timeMs)) + " • " + task.kind +
+            val title = (if (task.code.isNotEmpty()) task.code + " • " else "") +
+                fmt.format(Date(task.timeMs)) + " • " + task.kind +
                 " • " + task.target + " • " + task.status + "\n" + shortOrder
-            val b = button(title, track = false) { showTask(task) }
+            val b = button(title, track = false) { openTaskPage(task) }
             b.maxLines = 3
             historyContainer.addView(b, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-    }
-
-    private fun showTask(task: TaskRecord) {
-        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
-        val body = "Time: " + fmt.format(Date(task.timeMs)) +
-            "\nKis ko: " + task.target +
-            "\nStatus: " + task.status +
-            "\n\nOrder:\n" + task.order +
-            "\n\nFinal jawab:\n" +
-            if (task.finalText.isBlank()) "(final jawab nahi aaya)" else task.finalText
-        AlertDialog.Builder(this)
-            .setTitle(task.kind + " ka kaam")
-            .setMessage(body)
-            .setPositiveButton("Final jawab copy karo") { _, _ ->
-                if (task.finalText.isBlank()) {
-                    statusView.text = "Is kaam ka final jawab nahi hai."
-                } else {
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
-                        as ClipboardManager
-                    clipboard.setPrimaryClip(
-                        ClipData.newPlainText("Purana final jawab", task.finalText))
-                    statusView.text = "Purana final jawab copy ho gaya."
-                }
-            }
-            .setNegativeButton("Band karo", null)
-            .show()
     }
 
     private fun confirmClearHistory() {
@@ -794,9 +1195,11 @@ class MainActivity : Activity() {
         masterId = emp.id
         saveEmployees()
         refreshList()
+        if (::detailContainer.isInitialized &&
+            detailContainer.visibility == View.VISIBLE) openEmployeeDetail(emp)
         statusView.text = emp.name + " ab Master (boss) hai. " +
             if (emp.status == STATUS_LOGIN_HAI) "Order likh kar \"Master ko order do\" dabao."
-            else "Pehle uska sign-in pura karo, phir master ko order do."
+            else "Pehle uska sign-in pura karo, phir Kaam tab se master ko order do."
     }
 
     private fun setRoleSelected() {
@@ -804,10 +1207,10 @@ class MainActivity : Activity() {
             statusView.text = "Pehle list se employee chuno."
             return
         }
-        emp.role = roleInput.text.toString().trim()
-        roleInput.text.clear()
+        emp.role = detailRoleInput.text.toString().trim()
         saveEmployees()
         refreshList()
+        openEmployeeDetail(emp)
         statusView.text = if (emp.role.isEmpty()) emp.name + " ka role hat gaya."
             else emp.name + " ka role lag gaya: " + emp.role
     }
@@ -853,6 +1256,8 @@ class MainActivity : Activity() {
         nameInput.text.clear()
         saveEmployees()
         refreshList()
+        refreshApprovalList()
+        openEmployeeDetail(emp)
         statusView.text = emp.name + " jud gaya. Ab \"Sign-in karo\" dabao aur " +
             "uske apne Muse account se login karo."
     }
@@ -862,9 +1267,9 @@ class MainActivity : Activity() {
             statusView.text = "Pehle list se employee chuno."
             return
         }
-        val name = nameInput.text.toString().trim()
+        val name = detailNameInput.text.toString().trim()
         if (name.isEmpty()) {
-            statusView.text = "Naya naam upar wale dabbe me likho, phir \"Naam badlo\" dabao."
+            statusView.text = "Naya naam dabbe me likho, phir \"Naam badlo\" dabao."
             return
         }
         if (employees.any { it.id != emp.id && it.name.equals(name, ignoreCase = true) }) {
@@ -872,9 +1277,9 @@ class MainActivity : Activity() {
             return
         }
         emp.name = name
-        nameInput.text.clear()
         saveEmployees()
         refreshList()
+        openEmployeeDetail(emp)
         statusView.text = "Naam badal gaya: " + name
     }
 
@@ -923,6 +1328,7 @@ class MainActivity : Activity() {
             }
         }
         employees.remove(emp)
+        closeEmployeeDetail()
         resultBlocks.remove(emp.id)
         renderResults()
         if (selectedId == emp.id) selectedId = employees.firstOrNull()?.id
@@ -932,6 +1338,7 @@ class MainActivity : Activity() {
         }
         saveEmployees()
         refreshList()
+        refreshApprovalList()
         statusView.text = emp.name + " hat gaya."
     }
 
@@ -1056,6 +1463,8 @@ class MainActivity : Activity() {
         }
         signInBackButton.text = if (approvalMode) "Wapas jao"
             else "Sign-in ho gaya, wapas jao"
+        closeEmployeeDetail()
+        closeTaskPage()
         employeeContainer.visibility = View.GONE
         signInContainer.visibility = View.VISIBLE
         webView.loadUrl(MUSE_HOME)
@@ -1080,7 +1489,7 @@ class MainActivity : Activity() {
                     "Approval list dobara check ho rahi hai..."
                 queueApprovalCheck()
             } else {
-                statusView.text = emp.name + " ka sign-in band. \"Login check\" dabakar " +
+                statusView.text = emp.name + " ka sign-in band. Team tab me card tap karke \"Login check\" dabakar " +
                     "pakka kar lo, phir order bhejo."
             }
         }
@@ -1093,6 +1502,8 @@ class MainActivity : Activity() {
             statusView.text = "Pehle list se employee chuno."
             return
         }
+        closeEmployeeDetail()
+        showTab("kaam")
         enqueue(listOf(Job(emp.id, "", probeOnly = true)))
     }
 
@@ -1106,7 +1517,7 @@ class MainActivity : Activity() {
             statusView.text = "Pehle order likho."
             return
         }
-        addTask("Direct order", emp.name, order)
+        addTask("Direct order", emp.name, order, emp.id)
         if (enqueue(listOf(makeJob(emp, order, attachFile = true)))) {
             clearPendingFile()
         } else {
@@ -1314,6 +1725,14 @@ class MainActivity : Activity() {
                                 "choice/approval ruka lagta hai: " +
                                 opts.joinToString(" / ")
                             refreshApprovalList()
+                            if (::choiceContainer.isInitialized) {
+                                renderChoiceButtons(choiceContainer, emp.id, opts)
+                            }
+                            tasks.firstOrNull { it.id == activeTaskId }?.let { t ->
+                                t.choices = opts
+                                if (t.empId.isEmpty()) t.empId = emp.id
+                                saveTasks()
+                            }
                         }
                     }
                     lastOutcomeOk = true
@@ -1504,7 +1923,7 @@ class MainActivity : Activity() {
             "task usi bhasha me likho jis me order hai."
         flowStage = "planning"
         statusView.text = "Master " + master.name + " plan bana raha hai..."
-        addTask("Master order", "★ " + master.name, order)
+        addTask("Master order", "★ " + master.name, order, master.id)
         if (enqueue(listOf(makeJob(master, prompt, tag = "master_plan",
                 attachFile = true)))) {
             clearPendingFile()
@@ -2196,6 +2615,12 @@ class MainActivity : Activity() {
         val webView = signInWebView
         if (signInContainer.visibility == View.VISIBLE && webView != null) {
             if (webView.canGoBack()) webView.goBack() else closeSignIn()
+        } else if (::taskContainer.isInitialized &&
+            taskContainer.visibility == View.VISIBLE) {
+            closeTaskPage()
+        } else if (::detailContainer.isInitialized &&
+            detailContainer.visibility == View.VISIBLE) {
+            closeEmployeeDetail()
         } else {
             super.onBackPressed()
         }

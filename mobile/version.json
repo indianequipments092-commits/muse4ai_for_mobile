@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "0.6-step4",
+  "versionCode": 7,
+  "versionName": "0.7-ui",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Step 4 aa gaya: sab approval ek jagah list me, purane kaam ki history, employee note aur file jodna."
+  "note": "Step 5 aa gaya: Muse4AI jaisa tab wala UI — Team, Kaam, Approval, Settings. Employee card/page aur task page bhi. Login, employee aur history bache rahenge."
 }
