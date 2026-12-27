@@ -1,4 +1,4 @@
-# Muse Team (1.12-chat)
+# Muse Team (1.16-reliable)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,24 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.9-color
+## What is new in 1.16-reliable
+
+- **Worker message reliable:** before sending, the app checks
+  sign-in/connect for every worker. The plan card clearly shows a
+  worker who is not signed in or paused, with an Open button.
+- If a message does not go, the app retries by itself (3 tries,
+  2 for a big file) and says so in chat. "Sent" is only said when
+  the order is seen in the worker's Muse chat history — never on
+  enqueue alone, and an old reply is never taken as the new reply.
+- Unsent messages are saved on the phone: if the app closes, they
+  send by themselves when it opens again. An order that already
+  reached Muse is never auto-resent (no duplicate work); it waits
+  for the "Phir bhejo" button with the exact reason shown.
+- One worker failing does not stop the others. The Manager gets
+  final assembly only when every raw part has arrived; otherwise
+  whose part is missing is shown clearly.
+
+## What was new in 1.9-color
 
 - Muse page (Sign-in, Open, Approval) opens in its real colours:
   algorithmic darkening and force dark are off for every WebView, so

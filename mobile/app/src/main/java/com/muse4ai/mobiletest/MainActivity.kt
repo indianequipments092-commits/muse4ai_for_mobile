@@ -167,7 +167,13 @@ class MainActivity : Activity() {
         val filePath: String = "", val fileSize: Long = 0,
         val profilePath: String = "", val profileContent: String = "",
         var retried: Boolean = false,
-        var counted: Boolean = false
+        var counted: Boolean = false,
+        // Reliable send: har job ki pehchan, kitni try hui, order
+        // Muse chat me dikha (pakka sent) ya nahi, aur haal.
+        val id: String = java.util.UUID.randomUUID().toString(),
+        var attempts: Int = 0,
+        var sentAck: Boolean = false,
+        var state: String = "queued"
     )
 
     private val employees = mutableListOf<Employee>()
@@ -353,6 +359,10 @@ class MainActivity : Activity() {
     private val gatewayReady = mutableSetOf<String>()
 
     private val queue = ArrayDeque<Job>()
+    // Retry ka intezaar karte job aur final fail hue job (Phir bhejo).
+    private val retryPendingJobs = mutableListOf<Job>()
+    private var retryGen = 0
+    private val failedJobs = mutableListOf<Job>()
     private var busy = false
     private var currentJob: Job? = null
     private var currentToken = 0
@@ -427,6 +437,36 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun onSent(sessionId: String) {
+            runOnUiThread {
+                if (activeTokens[token] != employeeId) return@runOnUiThread
+                val emp = employeeById(employeeId) ?: return@runOnUiThread
+                val job = activeJobs[employeeId] ?: return@runOnUiThread
+                job.sentAck = true
+                job.state = "sent_waiting"
+                if (sessionId.isNotEmpty()) emp.sessionId = sessionId
+                saveEmployees()
+                saveOutbox()
+                statusView.text = emp.name +
+                    ": order pakka gaya (Muse chat me dikha). " +
+                    "Reply ka intezaar..."
+                if (flowStage == "boss_working" ||
+                    flowStage == "boss_manager") {
+                    appendBossMessage("system", emp.name +
+                        " — order pakka sent (Muse chat me dikha), " +
+                        "reply waiting...")
+                    if (::bossStatusLabel.isInitialized)
+                        bossStatusLabel.text = emp.name +
+                            " — order sent, reply waiting..."
+                }
+                setBlock(employeeId, emp.name +
+                    " — order pakka sent, reply waiting...")
+                updateBossProgress(emp.name +
+                    ": order sent, reply waiting...")
+            }
+        }
+
+        @JavascriptInterface
         fun onResult(json: String) {
             runOnUiThread {
                 if (activeTokens[token] != employeeId) return@runOnUiThread
@@ -466,6 +506,8 @@ class MainActivity : Activity() {
         }
         checkForUpdate(manual = false)
         maybeShowOnboarding()
+        // App band hone se bacha hua message khud phir jaye.
+        handler.postDelayed({ restoreOutbox() }, 1200)
     }
 
     // ---------- UI ----------
@@ -4441,6 +4483,48 @@ class MainActivity : Activity() {
             startBossTyping()
             return
         }
+        if (bossPendingPlan == null && failedJobs.isNotEmpty() &&
+            flowStage == "none") {
+            val names = failedJobs.mapNotNull {
+                employeeById(it.employeeId)?.name }
+                .distinct().joinToString(", ")
+            bossActionContainer.addView(label(
+                "Message nahi gaya: " + names +
+                    ". Wajah upar chat me hai.",
+                14.5f, chatMuted()).apply {
+                setPadding(dp(40), dp(4), dp(6), dp(4))
+            })
+            for (job in failedJobs.distinctBy { it.employeeId }) {
+                val emp = employeeById(job.employeeId) ?: continue
+                if (emp.status == STATUS_LOGIN_NAHI || emp.paused) {
+                    val openBtn = button(
+                        "Open " + emp.name +
+                            if (emp.paused) " (paused hai)"
+                            else " (login karo)",
+                        track = false) {
+                        closeBossChat()
+                        selectedId = emp.id
+                        showTab("team")
+                        openEmployeePage(emp, approvalMode = false,
+                            openMode = emp.status !=
+                                STATUS_LOGIN_NAHI)
+                    }
+                    openBtn.background = roundedBackground(
+                        Color.TRANSPARENT, chatBorder(), 999)
+                    bossActionContainer.addView(row(openBtn))
+                }
+            }
+            val resend = button("Phir bhejo", track = false,
+                primary = true, iconRes = R.drawable.ic_send) {
+                resendFailedJobs()
+            }
+            resend.textSize = 16f
+            resend.minHeight = dp(54)
+            resend.background = roundedBackground(
+                chatAccent(), chatAccent(), 999)
+            bossActionContainer.addView(row(resend))
+            return
+        }
         if (!geminiUsable() && bossPendingPlan == null) {
             bossActionContainer.addView(label(geminiNoUsableMessage(),
                 14.5f, chatMuted()).apply {
@@ -4476,6 +4560,31 @@ class MainActivity : Activity() {
                     chatAccent(), chatAccent(), 999)
                 bossActionContainer.addView(row(chooseManager))
             } else {
+                val notReady = plan.mapNotNull {
+                    employeeById(it.first) }.filter {
+                    it.paused || it.status == STATUS_LOGIN_NAHI }
+                for (emp in notReady) {
+                    bossActionContainer.addView(label(
+                        emp.name + if (emp.paused)
+                            " paused hai — isko order nahi jayega."
+                        else " ka login nahi hai — isko order " +
+                            "nahi jayega.",
+                        14.5f, chatMuted()).apply {
+                        setPadding(dp(40), dp(4), dp(6), dp(4))
+                    })
+                    val openBtn = button("Open " + emp.name,
+                        track = false) {
+                        closeBossChat()
+                        selectedId = emp.id
+                        showTab("team")
+                        openEmployeePage(emp, approvalMode = false,
+                            openMode = emp.status !=
+                                STATUS_LOGIN_NAHI)
+                    }
+                    openBtn.background = roundedBackground(
+                        Color.TRANSPARENT, chatBorder(), 999)
+                    bossActionContainer.addView(row(openBtn))
+                }
                 val sendPlan = button("Send plan to workers", track = false,
                     primary = true, iconRes = R.drawable.ic_send) {
                     confirmBossPlan()
@@ -4980,7 +5089,30 @@ class MainActivity : Activity() {
             val emp = employeeById(empId) ?: continue
             sb.append("\n\n• ").append(emp.name)
             if (emp.role.isNotEmpty()) sb.append(" (").append(emp.role).append(")")
+            sb.append(" — ").append(when {
+                emp.paused -> "PAUSED hai, order nahi jayega. " +
+                    "Team me resume karo."
+                emp.status == STATUS_LOGIN_NAHI ->
+                    "LOGIN NAHI hai, order nahi jayega. " +
+                    "Neeche Open dabakar sign in karo."
+                emp.status == STATUS_LOGIN_HAI -> "login hai, ready hai."
+                else -> "login haal pakka nahi, bhejne se pehle " +
+                    "app khud check karega."
+            })
             sb.append(":\n").append(task)
+        }
+        val notInPlan = employees.filter { e ->
+            plan.none { it.first == e.id } &&
+                (e.paused || e.status == STATUS_LOGIN_NAHI) &&
+                !(bossNeedsManager && e.id == managerId())
+        }
+        if (notInPlan.isNotEmpty()) {
+            sb.append("\n\nPlan me nahi liye gaye (ready nahi):")
+            for (e in notInPlan) {
+                sb.append("\n• ").append(e.name).append(" — ")
+                    .append(if (e.paused) "paused hai."
+                        else "login nahi hai.")
+            }
         }
         if (bossNeedsManager) {
             sb.append("\n\nMANAGER step — ")
@@ -5030,11 +5162,29 @@ class MainActivity : Activity() {
         pendingFileSize = bossFileSize
         pendingFilePath = bossFilePath
         pendingFileZipList = bossFileZipList
+        val skippedPlan = mutableListOf<String>()
         val jobs = plan.mapNotNull { (empId, task) ->
             val emp = employeeById(empId)
-            if (emp == null || emp.paused ||
-                emp.status == STATUS_LOGIN_NAHI) null
-            else makeJob(emp, task, tag = "worker", attachFile = true)
+            when {
+                emp == null -> null
+                emp.paused -> {
+                    skippedPlan.add(emp.name + " (paused hai)")
+                    null
+                }
+                emp.status == STATUS_LOGIN_NAHI -> {
+                    skippedPlan.add(emp.name + " (login nahi hai)")
+                    null
+                }
+                else -> makeJob(emp, task, tag = "worker",
+                    attachFile = true)
+            }
+        }
+        if (skippedPlan.isNotEmpty()) {
+            appendBossMessage("system",
+                "Inko order nahi jayega: " +
+                    skippedPlan.joinToString(", ") +
+                    ". Team me Open karke theek karo, phir Boss " +
+                    "ko phir bolo.")
         }
         clearPendingFile()
         managerReply = ""
@@ -5071,16 +5221,19 @@ class MainActivity : Activity() {
             refreshBossActions()
             return
         }
-        // Asal order gaya, ab hi sent bolo — har worker checklist.
-        appendBossMessage("system", "Plan confirmed. Order sent to " +
-            jobs.size + " worker(s)." +
+        // Enqueue matlab sent nahi. Pakka sent tabhi bolenge jab
+        // order Muse chat me dikhega (onSent).
+        appendBossMessage("system", "Plan confirmed. " +
+            jobs.size + " worker(s) ko bhej raha hu — pehle " +
+            "login/connect check hoga, order Muse chat me " +
+            "dikhne par yahan pakka sent aayega." +
             if (bossNeedsManager) " Then Manager " +
                 (manager()?.name ?: "") + " will make one final file."
             else "")
         for (job in jobs) {
             val emp = employeeById(job.employeeId)
             appendBossMessage("system", (emp?.name ?: "Worker") +
-                " — order sent, reply waiting...")
+                " — bhej raha hu, saboot ka intezaar...")
         }
         bossStatusLabel.text = "Workers are working..."
         refreshBossActions()
@@ -5142,7 +5295,8 @@ class MainActivity : Activity() {
         stopRequested = false
         updateActiveTask("running — Manager is making the final file")
         bossStatusLabel.text = "Manager " + mgr.name +
-            " is editing/rendering the final file..."
+            " ko bhej raha hu — order Muse chat me dikhne " +
+            "par pakka sent aayega..."
         pendingFileName = bossFileName
         pendingFileMime = bossFileMime
         pendingFileB64 = bossFileB64
@@ -6123,8 +6277,254 @@ class MainActivity : Activity() {
             }
         }
         if (queue.isEmpty()) return false
+        saveOutbox()
         refreshActionStates()
         processNext()
+        return true
+    }
+
+    // ---------- Pakki queue (outbox) ----------
+    // Bacha hua message phone me save rahe: app band/background ho
+    // jaye to wapas khulne par khud jaye. Jo order Muse chat me
+    // ja chuka tha (sentAck) woh dobara khud nahi jayega — duplicate
+    // kaam na ho, woh "Phir bhejo" se user ke kehne par jayega.
+    private fun isPersistable(job: Job): Boolean =
+        !job.probeOnly && job.tag != "approval_check" &&
+            job.tag != "login_check" &&
+            !job.tag.startsWith("profile_")
+
+    private fun saveOutbox() {
+        try {
+            val all = LinkedHashMap<String, Job>()
+            for (job in activeJobs.values) all[job.id] = job
+            for (job in queue) all[job.id] = job
+            for (job in retryPendingJobs) all[job.id] = job
+            val jobs = all.values.filter { isPersistable(it) }
+            val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+            if (jobs.isEmpty()) {
+                prefs.edit().remove(KEY_OUTBOX).apply()
+                return
+            }
+            val arr = org.json.JSONArray()
+            for (job in jobs) {
+                arr.put(org.json.JSONObject()
+                    .put("id", job.id)
+                    .put("employeeId", job.employeeId)
+                    .put("order", job.order)
+                    .put("tag", job.tag)
+                    .put("fileName", job.fileName)
+                    .put("fileMime", job.fileMime)
+                    .put("filePath", job.filePath)
+                    .put("fileSize", job.fileSize)
+                    .put("attempts", job.attempts)
+                    .put("sentAck", job.sentAck)
+                    .put("state", job.state))
+            }
+            val meta = org.json.JSONObject()
+                .put("jobs", arr)
+                .put("flowStage", flowStage)
+                .put("needsManager", bossNeedsManager)
+                .put("managerTask", bossManagerTask)
+                .put("workOrder", bossWorkOrder)
+                .put("workSessionId", bossWorkSessionId)
+                .put("planWorkers",
+                    org.json.JSONArray(bossPlanWorkers))
+            prefs.edit().putString(KEY_OUTBOX, meta.toString())
+                .apply()
+        } catch (e: Exception) { }
+    }
+
+    private fun clearOutbox() {
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .remove(KEY_OUTBOX).apply()
+        } catch (e: Exception) { }
+    }
+
+    private fun restoreOutbox() {
+        if (updateDownloading) {
+            handler.postDelayed({ restoreOutbox() }, 5000)
+            return
+        }
+        val raw = try {
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_OUTBOX, null)
+        } catch (e: Exception) { null } ?: return
+        try {
+            val meta = org.json.JSONObject(raw)
+            val arr = meta.optJSONArray("jobs") ?: return
+            val restored = mutableListOf<Job>()
+            val alreadySent = mutableListOf<Job>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val empId = o.optString("employeeId")
+                if (employeeById(empId) == null) continue
+                val job = Job(empId, o.optString("order"),
+                    probeOnly = false,
+                    tag = o.optString("tag", "direct"),
+                    fileName = o.optString("fileName"),
+                    fileMime = o.optString("fileMime"),
+                    filePath = o.optString("filePath"),
+                    fileSize = o.optLong("fileSize", 0L),
+                    id = o.optString("id").ifEmpty {
+                        java.util.UUID.randomUUID().toString() },
+                    attempts = o.optInt("attempts", 0),
+                    sentAck = o.optBoolean("sentAck", false),
+                    state = o.optString("state", "queued"))
+                if (job.sentAck) alreadySent.add(job)
+                else restored.add(job)
+            }
+            clearOutbox()
+            if (restored.isEmpty() && alreadySent.isEmpty()) return
+            val savedFlow = meta.optString("flowStage", "none")
+            if (savedFlow == "boss_working" ||
+                savedFlow == "boss_manager" ||
+                savedFlow == "working" ||
+                savedFlow == "planning" ||
+                savedFlow == "finalizing") {
+                flowStage = if (restored.any {
+                        it.tag == "manager" }) "boss_manager"
+                    else savedFlow
+                bossNeedsManager =
+                    meta.optBoolean("needsManager", false)
+                bossManagerTask = meta.optString("managerTask")
+                bossWorkOrder = meta.optString("workOrder")
+                bossWorkSessionId =
+                    meta.optString("workSessionId")
+                val pw = meta.optJSONArray("planWorkers")
+                if (pw != null) {
+                    bossPlanWorkers = (0 until pw.length())
+                        .map { pw.optString(it) }
+                        .filter { it.isNotEmpty() }
+                }
+            }
+            for (job in alreadySent) {
+                failedJobs.removeAll {
+                    it.employeeId == job.employeeId &&
+                        it.tag == job.tag }
+                failedJobs.add(job)
+                val emp = employeeById(job.employeeId)
+                appendBossMessage("system",
+                    (emp?.name ?: "Worker") +
+                        " ko order pehle ja chuka tha, reply " +
+                        "baki reh gaya (app band ho gaya tha). " +
+                        "Dobara bhejna hai to neeche " +
+                        "\"Phir bhejo\" dabao — khud dobara " +
+                        "nahi bheja, duplicate kaam na ho.")
+            }
+            if (restored.isNotEmpty()) {
+                for (job in restored) {
+                    job.state = "queued"
+                    job.counted = false
+                    if (job.tag == "worker")
+                        workerReplies.remove(job.employeeId)
+                }
+                appendBossMessage("system",
+                    "App band hone se bacha hua " +
+                        restored.size +
+                        " message mila — khud phir bhej raha hu.")
+                statusView.text = "Bacha hua message phir " +
+                    "bhej raha hu..."
+                enqueue(restored)
+            }
+            refreshBossActions()
+        } catch (e: Exception) {
+            clearOutbox()
+        }
+    }
+
+    // Fail hue message ek button se phir bhejo.
+    private fun resendFailedJobs() {
+        if (failedJobs.isEmpty()) return
+        val ready = failedJobs.filter { job ->
+            val emp = employeeById(job.employeeId)
+            emp != null && !emp.paused &&
+                emp.status != STATUS_LOGIN_NAHI
+        }
+        if (ready.isEmpty()) {
+            statusView.text = "Worker ready nahi hai — login " +
+                "karo ya resume karo, phir \"Phir bhejo\" dabao."
+            refreshBossActions()
+            return
+        }
+        failedJobs.removeAll(ready.toSet())
+        for (job in ready) {
+            job.attempts = 0
+            job.sentAck = false
+            job.counted = false
+            job.retried = false
+            job.state = "queued"
+            if (job.tag == "worker")
+                workerReplies.remove(job.employeeId)
+            if (job.tag == "manager") managerReply = ""
+        }
+        flowStage = when {
+            ready.any { it.tag == "manager" } -> "boss_manager"
+            ready.any { it.tag == "worker" } -> {
+                bossPlanWorkers = ready
+                    .filter { it.tag == "worker" }
+                    .map { it.employeeId }
+                "boss_working"
+            }
+            else -> flowStage
+        }
+        stopRequested = false
+        bossStopRequested = false
+        appendBossMessage("system",
+            "Phir bhej raha hu: " + ready.mapNotNull {
+                employeeById(it.employeeId)?.name }
+                .joinToString(", ") +
+                ". Order Muse chat me dikhne par pakka " +
+                "sent aayega.")
+        if (!enqueue(ready)) {
+            failedJobs.addAll(ready)
+            flowStage = "none"
+            appendBossMessage("boss",
+                "Phir bhi nahi gaya. Thodi der baad " +
+                    "\"Phir bhejo\" dabao.")
+        }
+        refreshBossActions()
+    }
+
+    // Ek try fail ho to khud dobara: kul 3 try (badi file par 2),
+    // beech me ruk kar. Order ja chuka ho (sentAck) to dobara
+    // kabhi khud nahi — duplicate kaam hoga.
+    private fun scheduleRetry(emp: Employee, job: Job,
+                              reason: String): Boolean {
+        if (stopRequested || job.sentAck || job.probeOnly ||
+            job.tag == "approval_check" ||
+            job.tag == "login_check" ||
+            job.tag.startsWith("profile_")) return false
+        val maxAttempts =
+            if (job.fileSize > 2 * 1024 * 1024) 2 else 3
+        if (job.attempts >= maxAttempts) return false
+        val delayMs = job.attempts * 4000L
+        job.state = "retry_wait"
+        evictGateway(emp.id)
+        retryPendingJobs.add(job)
+        val line = emp.name + " — message nahi gaya (" +
+            reason + "). Khud dobara try " +
+            (job.attempts + 1) + "/" + maxAttempts +
+            " kar raha hu, tumhe kuch dabana nahi hai."
+        statusView.text = line
+        setBlock(emp.id, line)
+        if (flowStage == "boss_working" ||
+            flowStage == "boss_manager") {
+            appendBossMessage("system", line)
+            if (::bossStatusLabel.isInitialized)
+                bossStatusLabel.text = line
+        }
+        updateBossProgress(line)
+        saveOutbox()
+        val gen = retryGen
+        handler.postDelayed({
+            if (gen != retryGen || stopRequested) return@postDelayed
+            retryPendingJobs.remove(job)
+            job.state = "queued"
+            queue.addFirst(job)
+            saveOutbox()
+            processNext()
+        }, delayMs)
         return true
     }
 
@@ -6147,6 +6547,9 @@ class MainActivity : Activity() {
             return
         }
         stopRequested = true
+        retryGen++
+        retryPendingJobs.clear()
+        clearOutbox()
         queue.clear()
         activeTokens.clear()
         for ((_, wd) in activeWatchdogs) handler.removeCallbacks(wd)
@@ -6234,24 +6637,30 @@ class MainActivity : Activity() {
             if (emp == null) continue
             startJob(emp, job)
         }
-        busy = activeJobs.isNotEmpty() || queue.isNotEmpty()
+        busy = activeJobs.isNotEmpty() || queue.isNotEmpty() ||
+            retryPendingJobs.isNotEmpty()
         if (!busy) currentJob = null
         refreshActionStates()
         refreshBossActions()
         updateBossProgress()
-        if (activeJobs.isEmpty() && queue.isEmpty()) {
+        if (activeJobs.isEmpty() && queue.isEmpty() &&
+            retryPendingJobs.isEmpty()) {
             onQueueDrained()
             updateBossProgress()
         }
     }
 
     private fun startJob(emp: Employee, job: Job) {
+        job.attempts++
+        job.state = "sending"
+        saveOutbox()
         busy = true
         currentJob = job
         currentToken++
         val token = currentToken
         activeJobs[emp.id] = job
         activeTokens[token] = emp.id
+        saveOutbox()
         statusView.text = if (batchRunning) {
             "Batch " + (batchDoneCount + 1) + "/" + batchLines.size +
                 " — " + emp.name + " is receiving the order..."
@@ -6266,11 +6675,30 @@ class MainActivity : Activity() {
         val wd = Runnable {
             if (activeTokens[token] == emp.id) {
                 evictGateway(emp.id)
-                finishCurrent(emp, emp.name + " — failed\n" +
-                    if (job.tag.startsWith("profile_"))
-                        "Profile fetch time khatm (45 second). " +
-                            "Internet/sign-in check karke phir tap karo."
-                    else "No reply in 4 minutes. Check internet and send again.")
+                if (!job.sentAck &&
+                    scheduleRetry(emp, job,
+                        "jawab nahi aaya, time khatm")) {
+                    finishCurrent(emp, "")
+                } else {
+                    if (isPersistable(job)) {
+                        failedJobs.removeAll {
+                            it.employeeId == emp.id &&
+                                it.tag == job.tag }
+                        failedJobs.add(job)
+                    }
+                    finishCurrent(emp, emp.name + " — failed\n" +
+                        if (job.tag.startsWith("profile_"))
+                            "Profile fetch time khatm (45 second). " +
+                                "Internet/sign-in check karke phir tap karo."
+                        else if (job.sentAck)
+                            "Order Muse chat me gaya tha, " +
+                                "lekin reply time par nahi aaya. " +
+                                "Boss chat me \"Phir bhejo\" " +
+                                "dabao to dobara jayega."
+                        else "Message gaya hi nahi — time " +
+                            "khatm. Internet check karke Boss " +
+                            "chat me \"Phir bhejo\" dabao.")
+                }
             }
         }
         activeWatchdogs[emp.id] = wd
@@ -6278,9 +6706,13 @@ class MainActivity : Activity() {
         // intezaar, 100 MB par bhi beech me band na ho.
         val fileWaitMs = if (job.fileSize > 2 * 1024 * 1024)
             (job.fileSize / (1024 * 1024)) * 20 * 1000L else 0L
-        handler.postDelayed(wd,
-            if (job.tag.startsWith("profile_")) 45 * 1000L
-            else 4 * 60 * 1000L + fileWaitMs)
+        handler.postDelayed(wd, when {
+            job.tag.startsWith("profile_") -> 45 * 1000L
+            job.probeOnly || job.tag == "approval_check" ||
+                job.tag == "login_check" -> 2 * 60 * 1000L
+            // Bhejna + reply: 11 minute, badi file par aur zyada.
+            else -> 11 * 60 * 1000L + fileWaitMs
+        })
 
         val cached = gatewayCache[emp.id]
         if (cached != null && emp.id in gatewayReady) {
@@ -6316,6 +6748,11 @@ class MainActivity : Activity() {
                 managerReply = "Failed — separate account cannot " +
                     "be created on this phone."
             }
+            if (isPersistable(job)) {
+                failedJobs.removeAll {
+                    it.employeeId == emp.id && it.tag == job.tag }
+                failedJobs.add(job)
+            }
             if (activeTaskOpen && job.tag != "approval_check" &&
                 !job.probeOnly && !job.counted) {
                 taskFailCount++
@@ -6345,8 +6782,22 @@ class MainActivity : Activity() {
                 if (request.isForMainFrame &&
                     activeTokens[token] == emp.id) {
                     evictGateway(emp.id)
-                    finishCurrent(emp, emp.name + " — failed\n" +
-                        "Could not reach Muse. Try again.")
+                    if (!job.sentAck &&
+                        scheduleRetry(emp, job,
+                            "Muse tak pahuch nahi paya")) {
+                        finishCurrent(emp, "")
+                    } else {
+                        if (isPersistable(job)) {
+                            failedJobs.removeAll {
+                                it.employeeId == emp.id &&
+                                    it.tag == job.tag }
+                            failedJobs.add(job)
+                        }
+                        finishCurrent(emp, emp.name +
+                            " — failed\n" +
+                            "Could not reach Muse. " +
+                            "Boss chat me \"Phir bhejo\" dabao.")
+                    }
                 }
             }
         }
@@ -6501,8 +6952,10 @@ class MainActivity : Activity() {
             .replace("%FILE_SIZE%", job.fileSize.toString())
             .replace("%PROFILE_PATH%", JSONObject.quote(job.profilePath))
             .replace("%PROFILE_CONTENT%", JSONObject.quote(job.profileContent))
-            .replace("%SKIP_PROBE%",
-                if (cached && !job.probeOnly) "true" else "false")
+            // Preflight har baar: cached page ho tab bhi login/
+            // connect pehle check, phir order. Galat haal par
+            // order bhejna hi nahi.
+            .replace("%SKIP_PROBE%", "false")
         if (cached) {
             webView.evaluateJavascript(script, null)
         } else {
@@ -6580,6 +7033,8 @@ class MainActivity : Activity() {
                         }
                     }
                     lastOutcomeOk = true
+                    if (job != null) failedJobs.removeAll {
+                        it.id == job.id }
                     if (activeTaskOpen && job?.tag != "approval_check") {
                         taskOkCount++
                         job?.counted = true
@@ -6623,14 +7078,21 @@ class MainActivity : Activity() {
                 val probeStatus = obj.optInt("status", 0)
                 val authFail = step == "probe" &&
                     probeStatus == 401
-                if (step == "probe" && !authFail && job != null &&
-                    !job.retried) {
-                    // Internet/machine-soyi wali dikkat: login theek hai,
-                    // ek baar khud dobara try karo, galat signed-out nahi.
-                    job.retried = true
-                    evictGateway(emp.id)
-                    queue.addFirst(job)
-                    statusView.text = "Could not reach Muse. Trying again..."
+                if (obj.optBoolean("sentAck") && job != null)
+                    job.sentAck = true
+                if (!authFail && job != null && !job.sentAck &&
+                    step != "approval" &&
+                    scheduleRetry(emp, job, when (step) {
+                        "probe" -> "login/connect check fail"
+                        "inject" -> "Muse se judne wala hissa " +
+                            "load nahi hua"
+                        "upload" -> "file upload fail"
+                        "send" -> "order Muse chat me dikha nahi"
+                        else -> obj.optString("message")
+                            .ifEmpty { "message nahi gaya" }
+                    })) {
+                    // Khud dobara try hoga; galat signed-out nahi,
+                    // user ko kuch dabana nahi.
                     finishCurrent(emp, "")
                     return
                 }
@@ -6695,12 +7157,25 @@ class MainActivity : Activity() {
                 if (job?.tag == "manager") {
                     managerReply = "Failed — " + obj.optString("message")
                 }
+                if (job != null && isPersistable(job)) {
+                    failedJobs.removeAll {
+                        it.employeeId == emp.id &&
+                            it.tag == job.tag }
+                    failedJobs.add(job)
+                }
                 finishCurrent(emp, emp.name + " — failed\n" +
-                    if (step == "probe" && !authFail)
-                        "Could not reach Muse. Try again."
+                    "Exact wajah: " +
+                    if (authFail)
+                        "login nahi hai (Muse ne mana kiya). " +
+                            "Neeche Open dabakar sign in karo, " +
+                            "phir \"Phir bhejo\" dabao."
+                    else if (step == "probe")
+                        "Muse tak pahuch nahi paya (internet " +
+                            "ya Muse band). Khud try kar liya, " +
+                            "ab \"Phir bhejo\" dabao."
                     else obj.optString("message") +
-                    "\n\nNext step: if it is a sign-in problem, open the " +
-                    "employee in Team, sign in, then send again.")
+                    "\n\nBoss chat me \"Phir bhejo\" dabao, " +
+                    "wahi message dobara jayega.")
             }
         } catch (e: Exception) {
             if (job?.tag == "approval_check") {
@@ -6720,9 +7195,21 @@ class MainActivity : Activity() {
                 taskFailCount++
                 job?.counted = true
             }
+            if (job != null && !job.sentAck &&
+                scheduleRetry(emp, job, "jawab samajh nahi aaya")) {
+                finishCurrent(emp, "")
+                return
+            }
             if (job?.tag == "worker") workerReplies[emp.id] = "Failed — reply not understood"
             if (job?.tag == "manager") managerReply = "Failed — reply not understood"
-            finishCurrent(emp, emp.name + " — reply not understood. Send again.")
+            if (job != null && isPersistable(job)) {
+                failedJobs.removeAll {
+                    it.employeeId == emp.id && it.tag == job.tag }
+                failedJobs.add(job)
+            }
+            finishCurrent(emp, emp.name + " — failed\n" +
+                "Exact wajah: jawab samajh nahi aaya. Boss chat " +
+                "me \"Phir bhejo\" dabao.")
         }
     }
 
@@ -6845,6 +7332,8 @@ class MainActivity : Activity() {
         saveEmployees()
         refreshList()
         processNext()
+        saveOutbox()
+        refreshBossActions()
     }
 
     private fun setBlock(employeeId: String, text: String) {
@@ -7133,20 +7622,52 @@ class MainActivity : Activity() {
 
     // Queue khali hone par master flow ka agla kadam.
     private fun onQueueDrained() {
+        if (retryPendingJobs.isNotEmpty() ||
+            activeJobs.isNotEmpty() || queue.isNotEmpty()) return
         if (batchRunning && flowStage == "none") {
             onBatchOrderDone()
             return
         }
         when (flowStage) {
             "boss_working" -> {
-                if (bossNeedsManager && !bossStopRequested &&
-                    !stopRequested && workerReplies.isNotEmpty()) {
+                val okWorkers = workerReplies.entries.filter {
+                    !it.value.startsWith("Failed") }
+                val failedWorkers = workerReplies.entries.filter {
+                    it.value.startsWith("Failed") }
+                val missing = bossPlanWorkers.filter {
+                    it !in workerReplies.keys }
+                if (missing.isNotEmpty()) {
                     appendBossMessage("system",
-                        "Raw parts ready. Sending to Manager " +
+                        "Abhi reply baki hai: " + missing
+                            .mapNotNull {
+                                employeeById(it)?.name }
+                            .joinToString(", ") +
+                            ". Manager ko abhi nahi bheja.")
+                }
+                if (bossNeedsManager && !bossStopRequested &&
+                    !stopRequested && okWorkers.isNotEmpty() &&
+                    failedWorkers.isEmpty() &&
+                    missing.isEmpty()) {
+                    appendBossMessage("system",
+                        "Sab raw part aa gaye. Manager " +
                             (manager()?.name ?: "") +
-                            " for final assembly.")
+                            " ko final assembly ke liye " +
+                            "bhej raha hu.")
                     sendToManager()
                 } else {
+                    if (bossNeedsManager &&
+                        failedWorkers.isNotEmpty()) {
+                        appendBossMessage("system",
+                            "Manager ko final ke liye nahi " +
+                                "bheja — inka raw part nahi " +
+                                "aaya: " + failedWorkers
+                                .mapNotNull {
+                                    employeeById(it.key)?.name }
+                                .joinToString(", ") +
+                                ". Neeche \"Phir bhejo\" " +
+                                "dabao, reply aane par Boss " +
+                                "ko phir bolo.")
+                    }
                     bossFinalJoin()
                 }
             }
@@ -8733,6 +9254,7 @@ class MainActivity : Activity() {
         private const val KEY_BOSS_ACTIVE = "boss_active_chat"
         private const val KEY_BOSS_MODE = "boss_model_mode"
         private const val KEY_MANAGER = "manager_id"
+        private const val KEY_OUTBOX = "pending_jobs_v1"
         private const val KEYSTORE_ALIAS = "muse_team_gemini_keys"
         private val GEMINI_MODELS = listOf(
             "gemini-3.8-flash", "gemini-3.6-flash",
@@ -8844,6 +9366,46 @@ class MainActivity : Activity() {
               var skipProbe = %SKIP_PROBE%;
               function send(o) { AndroidBridge.onResult(JSON.stringify(o)); }
               function progress(m) { AndroidBridge.onProgress(m); }
+              var sentProof = false;
+              function normText(t) {
+                return String(t || '').replace(/\s+/g, ' ')
+                  .trim().toLowerCase();
+              }
+              function turnMatches(turn, base) {
+                if (!turn || !turn.user) return false;
+                var prompt = normText(turn.user.prompt ||
+                  turn.user.text);
+                var want = normText(orderText);
+                var at = Number(turn.user.atMs || 0);
+                if (want && prompt === want &&
+                    (!base.at || at > base.at ||
+                     at >= base.sendStart - 5000)) return true;
+                if (base.count >= 0 && at > base.at &&
+                    at >= base.sendStart - 5000) return true;
+                return false;
+              }
+              async function findSentTurn(sessionId, base) {
+                try {
+                  var h = await window.__msg.history(sessionId, 200);
+                  if (h.status !== 200 || !h.history ||
+                      !h.history.turns) return null;
+                  var turns = h.history.turns;
+                  for (var i = turns.length - 1; i >= 0; i--) {
+                    if (i >= base.count &&
+                        turnMatches(turns[i], base))
+                      return turns[i];
+                    if (base.count < 0 &&
+                        turnMatches(turns[i], base))
+                      return turns[i];
+                  }
+                  // Naya turn baseline ke baad aaya ho to wahi
+                  // hamara hai, chahe text thoda badla ho.
+                  if (base.count >= 0 &&
+                      turns.length > base.count)
+                    return turns[turns.length - 1];
+                } catch (e) {}
+                return null;
+              }
               function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
               function turnFiles(turn) {
                 var out = [];
@@ -9023,8 +9585,30 @@ class MainActivity : Activity() {
                            assistantFinal: assistantFinal, choices: choices });
                     return;
                   }
-                  progress('Sending order...');
+                  progress('Login/connect check ho gaya. ' +
+                    'Sending order...');
                   var sessionId = givenSession || crypto.randomUUID();
+                  var base = { count: -1, at: 0,
+                    sendStart: Date.now() };
+                  if (givenSession) {
+                    try {
+                      var bh = await window.__msg.history(
+                        givenSession, 200);
+                      if (bh.status === 200 && bh.history &&
+                          bh.history.turns) {
+                        base.count = bh.history.turns.length;
+                        if (base.count > 0) {
+                          var bt = bh.history.turns[
+                            base.count - 1];
+                          base.at = Number(
+                            (bt.user && bt.user.atMs) || 0);
+                        }
+                      }
+                    } catch (e) {}
+                  } else {
+                    base.count = 0;
+                  }
+                  base.sendStart = Date.now();
                   try { await window.__msg.subscribe(sessionId); } catch (e) {}
                   var items = [{ type: 'text', text: orderText }];
                   if (fileSize > 2 * 1024 * 1024) {
@@ -9105,7 +9689,7 @@ class MainActivity : Activity() {
                         { path: part, recursive: false }); }
                       catch (e) {}
                       send({ ok: false, step: 'upload',
-                        message: upErr });
+                        sentAck: false, message: upErr });
                       return;
                     }
                     progress('File uploaded. Sending order...');
@@ -9129,28 +9713,49 @@ class MainActivity : Activity() {
                     items,
                     'muse4ai-mobile'
                   );
+                  // Pakka sent tabhi jab order Muse chat
+                  // history me dikhe. Sirf enqueue/ack par
+                  // sent nahi bolenge.
                   var ack = null;
-                  for (var i = 0; i < 240; i++) {
-                    var a = window.__msg.ack(sent.stream);
-                    if (a.done) { ack = a; break; }
-                    await sleep(250);
+                  var proofTurn = null;
+                  var proofStart = Date.now();
+                  while (Date.now() - proofStart < 90000) {
+                    if (!ack) {
+                      var a = window.__msg.ack(sent.stream);
+                      if (a.done) ack = a;
+                    }
+                    if (ack && ack.ack && ack.ack.sessionId)
+                      sessionId = ack.ack.sessionId;
+                    proofTurn = await findSentTurn(
+                      sessionId, base);
+                    if (proofTurn) break;
+                    if (ack && ack.status &&
+                        ack.status !== 200) break;
+                    await sleep(1000);
                   }
-                  if (ack && ack.ack && ack.ack.sessionId) sessionId = ack.ack.sessionId;
-                  if (ack && ack.status && ack.status !== 200) {
-                    send({ ok: false, step: 'send', status: ack.status,
-                           message: JSON.stringify(ack.ack) });
+                  if (!proofTurn) {
+                    send({ ok: false, step: 'send',
+                      sentAck: false,
+                      status: ack ? ack.status : null,
+                      message: 'Order Muse chat me dikha ' +
+                        'nahi' + (ack && ack.status ?
+                        ' (status ' + ack.status + ')' : '') +
+                        '. Message gaya nahi mana jayega.' });
                     return;
                   }
-                  progress('Order sent. Waiting for reply...');
+                  sentProof = true;
+                  try {
+                    AndroidBridge.onSent(sessionId);
+                  } catch (e) {}
+                  progress('Order pakka sent. ' +
+                    'Waiting for reply...');
                   var lastText = '';
                   var lastFiles = [];
                   var waitStart = Date.now();
                   var seenReply = false;
-                  for (var j = 0; Date.now() - waitStart < 180000; j++) {
-                    var h = await window.__msg.history(sessionId, 20);
-                    if (h.status === 200 && h.history && h.history.turns &&
-                        h.history.turns.length) {
-                      var turn = h.history.turns[h.history.turns.length - 1];
+                  for (var j = 0; Date.now() - waitStart < 600000; j++) {
+                    var turn = await findSentTurn(sessionId, base);
+                    if (turn) {
                       var files = turnFiles(turn);
                       if (files.length) lastFiles = files;
                       if (turn.assistant && turn.assistant.text) {
@@ -9173,14 +9778,17 @@ class MainActivity : Activity() {
                           });
                         }
                         send({ ok: true, sessionId: sessionId, reply: lastText,
+                               sentAck: true,
                                choices: ch, files: files });
                         return;
                       }
                       if (terminal && !lastText && !files.length) {
                         send({ ok: false, step: 'wait',
-                               sessionId: sessionId,
-                               message: 'Muse work ended (' +
-                                 turn.status + ') with no reply' });
+                               sessionId: sessionId, sentAck: true,
+                               message: 'Order gaya tha, Muse ' +
+                                 'ka kaam khatm hua (' +
+                                 turn.status +
+                                 ') lekin reply nahi aaya' });
                         return;
                       }
                     }
@@ -9188,17 +9796,21 @@ class MainActivity : Activity() {
                   }
                   if (lastText || lastFiles.length) {
                     send({ ok: true, sessionId: sessionId, reply: lastText,
-                           files: lastFiles,
+                           sentAck: true, files: lastFiles,
                            note: 'reply received, but the final status did not arrive in time' });
                   } else {
-                    send({ ok: false, step: 'wait', sessionId: sessionId,
-                           message: 'no reply within 3 minutes' });
+                    send({ ok: false, step: 'wait',
+                           sessionId: sessionId, sentAck: true,
+                           message: 'Order Muse chat me gaya ' +
+                             'tha, lekin 10 minute me reply ' +
+                             'nahi aaya' });
                   }
                 } catch (e) {
                   var msg = String((e && e.message) || e);
                   var stepName = (mode && mode.indexOf('profile_') === 0)
                     ? 'profile' : 'exception';
-                  send({ ok: false, step: stepName, message: msg });
+                  send({ ok: false, step: stepName,
+                         sentAck: sentProof, message: msg });
                 }
               })();
             })();

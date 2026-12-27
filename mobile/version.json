@@ -1,6 +1,6 @@
 {
-  "versionCode": 25,
-  "versionName": "1.15-fix",
+  "versionCode": 26,
+  "versionName": "1.16-reliable",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Clean formatted chat: Boss, worker and Final replies show formatted - bold is bold, headings big, lists with bullets, links tappable, code in its own box with copy, tables clean. Markdown marks never show. Also file limit 100 MB in pieces with progress and instant Stop. Sign-ins, employees, keys and chats stay."
+  "note": "Worker message pakka reliable: bhejne se pehle login/connect check, plan card par login nahi/paused worker saaf Open button ke saath, fail ho to app khud 3 baar dobara try karega, pakka sent tabhi jab order Muse chat me dikhe, app band ho jaye to bacha message wapas khulne par khud jayega, fail par exact wajah aur Phir bhejo button. Login, keys, chats sab bachega."
 }
