@@ -1,4 +1,4 @@
-# Muse Team (1.5-chat)
+# Muse Team (1.6-fast-keys)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,21 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.5-chat
+## What is new in 1.6-fast-keys
+
+- **Fast Boss replies:** normal chat ("hi", a short question) uses
+  the fastest model first with a short prompt, typing dots show at
+  once, and the reply streams in pieces so the wait feels small.
+  The key that worked last time is tried first, timeouts are short,
+  and a slow model/key is skipped quickly. Big work and plans still
+  use the best model first.
+- **Real key test:** Test asks Gemini for an actual reply. Every
+  slot shows **Ready / Wrong key / Limit finished / Model not
+  available** with the exact Gemini reason. Spaces/newlines in a
+  pasted key are cleaned automatically. A wrong or limited key
+  never blocks Boss chat — the app moves to the next working key.
+
+## What was new in 1.5-chat
 
 - **Boss chat Style 1 "Claude Cream":** warm cream chat, your message
   in a small soft bubble on the right, Boss replies as clean text on

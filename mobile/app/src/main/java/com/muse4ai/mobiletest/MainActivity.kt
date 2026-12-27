@@ -292,6 +292,8 @@ class MainActivity : Activity() {
     private var bossTypingDots = 1
     private var bossTypingActive = false
     private var bossTypingView: TextView? = null
+    private var bossStreaming = false
+    private val geminiKeyCache = mutableMapOf<Int, String>()
     private var bossStopRequested = false
     private var bossPendingPlan: List<Pair<String, String>>? = null
     private var bossOrder = ""
@@ -2554,18 +2556,34 @@ class MainActivity : Activity() {
     }
 
     private fun geminiKeyAt(slot: Int): String {
+        geminiKeyCache[slot]?.let { return it }
         val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, null)
             ?: return ""
-        return decryptGeminiKey(stored).trim()
+        // Aage-peeche ki khaali jagah/newline khud saaf.
+        val key = decryptGeminiKey(stored).replace(Regex("\\s+"), "")
+        if (key.isNotEmpty()) geminiKeyCache[slot] = key
+        return key
     }
 
     private fun geminiSlotState(slot: Int): String {
         val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, null)
         if (stored.isNullOrEmpty()) return "empty"
-        if (bossPrefs().getString(KEY_GEMINI_STATE_PREFIX + slot, "") == "wrong") {
-            return "wrong"
-        }
+        val state = bossPrefs().getString(
+            KEY_GEMINI_STATE_PREFIX + slot, "") ?: ""
+        if (state in setOf("wrong", "limit", "model")) return state
         return if (geminiKeyAt(slot).isEmpty()) "wrong" else "ready"
+    }
+
+    private fun geminiSlotReason(slot: Int): String =
+        bossPrefs().getString(KEY_GEMINI_REASON_PREFIX + slot, "") ?: ""
+
+    private fun setGeminiSlotState(slot: Int, state: String, reason: String) {
+        val edit = bossPrefs().edit()
+        if (state.isEmpty()) edit.remove(KEY_GEMINI_STATE_PREFIX + slot)
+        else edit.putString(KEY_GEMINI_STATE_PREFIX + slot, state)
+        if (reason.isEmpty()) edit.remove(KEY_GEMINI_REASON_PREFIX + slot)
+        else edit.putString(KEY_GEMINI_REASON_PREFIX + slot, reason.take(400))
+        edit.apply()
     }
 
     private fun geminiReadyCount(): Int =
@@ -2574,9 +2592,9 @@ class MainActivity : Activity() {
     private fun geminiAddedCount(): Int =
         (1..10).count { geminiSlotState(it) != "empty" }
 
-    private fun markGeminiWrong(slot: Int) {
-        bossPrefs().edit()
-            .putString(KEY_GEMINI_STATE_PREFIX + slot, "wrong").apply()
+    private fun markGeminiWrong(slot: Int, reason: String = "") {
+        setGeminiSlotState(slot, "wrong",
+            reason.ifEmpty { "Gemini said this key is not valid." })
     }
 
     private fun markGeminiLimit(slot: Int, model: String) {
@@ -2601,7 +2619,8 @@ class MainActivity : Activity() {
         val edit = prefs.edit()
         for (key in prefs.all.keys) {
             if (key.startsWith(KEY_GEMINI_LIMIT_PREFIX) ||
-                key.startsWith(KEY_GEMINI_STATE_PREFIX)) {
+                key.startsWith(KEY_GEMINI_STATE_PREFIX) ||
+                key.startsWith(KEY_GEMINI_REASON_PREFIX)) {
                 edit.remove(key)
             }
         }
@@ -2611,7 +2630,8 @@ class MainActivity : Activity() {
     // Koi key + model asal me chal sakta hai ya nahi.
     private fun geminiUsable(): Boolean {
         for (slot in 1..10) {
-            if (geminiSlotState(slot) != "ready") continue
+            val state = geminiSlotState(slot)
+            if (state != "ready" && state != "model") continue
             for (model in GEMINI_MODELS) {
                 if (!geminiLimitedToday(slot, model)) return true
             }
@@ -2623,8 +2643,9 @@ class MainActivity : Activity() {
         geminiAddedCount() == 0 ->
             "No Gemini API key yet. Add a key from Google AI Studio first."
         geminiReadyCount() == 0 ->
-            "The saved key looks wrong. Open Settings, API Keys, " +
-                "tap Test, or paste the key again."
+            "No working key right now. Open Settings, API Keys — " +
+                "each slot shows Ready / Wrong key / Limit finished " +
+                "with the exact reason. Tap Test or paste a key again."
         else ->
             "Every saved key hit its daily limit on every model. " +
                 "Add another key, or try tomorrow."
@@ -2684,10 +2705,17 @@ class MainActivity : Activity() {
                 setPadding(dp(8), 0, 0, 0)
             })
             card.addView(head)
+            val reason = geminiSlotReason(slot)
             val statusLine = when (state) {
-                "ready" -> "Ready  •  •••••••• saved on this phone"
-                "limit" -> "Limit finished for today  •  •••••••• saved"
-                "wrong" -> "This key looks wrong — edit it or remove it"
+                "ready" -> "Ready  •  •••••••• saved on this phone" +
+                    if (reason.isNotEmpty()) "\n" + reason else ""
+                "limit" -> "Limit finished  •  •••••••• saved" +
+                    if (reason.isNotEmpty()) "\n" + reason
+                    else "\nAdd another key or try tomorrow."
+                "wrong" -> "Wrong key — edit it or remove it" +
+                    if (reason.isNotEmpty()) "\n" + reason else ""
+                "model" -> "Model not available on this key" +
+                    if (reason.isNotEmpty()) "\n" + reason else ""
                 else -> "Not added"
             }
             card.addView(label(statusLine).apply {
@@ -2741,19 +2769,25 @@ class MainActivity : Activity() {
                 "Never send a key in chat.")
             .setView(field)
             .setPositiveButton("Save key") { _, _ ->
-                val key = field.text.toString().trim()
-                if (key.length < 10 || key.contains(" ") ||
-                    key.contains("\n")) {
+                // Paste me aayi khaali jagah/newline khud saaf ho jati hai.
+                val key = field.text.toString().replace(Regex("\\s+"), "")
+                if (key.length < 10) {
                     statusView.text = "That does not look like a key. " +
                         "Paste the full key and save again."
                     return@setPositiveButton
                 }
                 try {
-                    bossPrefs().edit()
+                    geminiKeyCache.remove(slot)
+                    val saveEdit = bossPrefs().edit()
                         .putString(KEY_GEMINI_PREFIX + slot,
                             encryptGeminiKey(key))
                         .remove(KEY_GEMINI_STATE_PREFIX + slot)
-                        .apply()
+                        .remove(KEY_GEMINI_REASON_PREFIX + slot)
+                    for (model in GEMINI_MODELS) {
+                        saveEdit.remove(
+                            KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model)
+                    }
+                    saveEdit.apply()
                     statusView.text = "Key " + slot + " saved on this phone. " +
                         "Tap Test to check it."
                 } catch (e: Exception) {
@@ -2772,9 +2806,11 @@ class MainActivity : Activity() {
             .setTitle("Remove Key " + slot + "?")
             .setMessage("This key will leave the phone. You can add it again later.")
             .setPositiveButton("Yes, remove") { _, _ ->
+                geminiKeyCache.remove(slot)
                 val edit = bossPrefs().edit()
                     .remove(KEY_GEMINI_PREFIX + slot)
                     .remove(KEY_GEMINI_STATE_PREFIX + slot)
+                    .remove(KEY_GEMINI_REASON_PREFIX + slot)
                 for (model in GEMINI_MODELS) {
                     edit.remove(KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model)
                 }
@@ -2787,58 +2823,125 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // Asal test: sirf key hai ya nahi nahi, asal jawab mang kar dekho.
+    // Exact wajah slot par likhi jati hai: wrong / limit / model /
+    // internet. Galat key Boss chat ko nahi rokti — app agli key par
+    // khud jata hai.
     private fun testGeminiKey(slot: Int) {
         val key = geminiKeyAt(slot)
         if (key.isEmpty()) {
+            setGeminiSlotState(slot, "wrong",
+                "Key could not be read on this phone. Paste it again.")
             statusView.text = "Key " + slot + " could not be read. " +
                 "Edit it and paste the key again."
+            refreshApiKeys()
             return
         }
-        statusView.text = "Testing Key " + slot + "..."
+        statusView.text = "Testing Key " + slot + " (real reply test)..."
+        setGeminiSlotState(slot, "", "Testing...")
+        refreshApiKeys()
         Thread {
-            val result = geminiHttp(
-                "https://generativelanguage.googleapis.com/v1beta/models" +
-                    "?pageSize=1", key, null)
-            runOnUiThread {
-                when {
-                    result.first == 200 -> {
-                        bossPrefs().edit()
-                            .remove(KEY_GEMINI_STATE_PREFIX + slot).apply()
-                        statusView.text = "Key " + slot + " is ready."
-                    }
-                    result.first == 429 -> {
-                        // Sirf test par 429 aaya: din ka nishan mat lagao,
-                        // minute wala limit bhi ho sakta hai.
-                        statusView.text = "Key " + slot +
-                            " hit a limit just now. Exact reason: " +
-                            geminiErrorText(result.second)
-                    }
-                    result.first == 401 ||
-                        ((result.first == 400 || result.first == 403) &&
-                            geminiKeyLooksWrong(
-                                geminiErrorText(result.second))) -> {
-                        markGeminiWrong(slot)
-                        statusView.text = "Key " + slot +
-                            " looks wrong. Check it in Google AI Studio " +
-                            "and paste again."
-                    }
-                    else -> statusView.text = "Key " + slot +
-                        " test did not finish (status " + result.first +
-                        "). Check internet and test again."
+            val body = JSONObject()
+                .put("contents", JSONArray().put(
+                    JSONObject().put("role", "user").put("parts",
+                        JSONArray().put(JSONObject()
+                            .put("text", "Reply with only: OK")))))
+                .toString()
+            var state = ""
+            var reason = ""
+            var lastErr = ""
+            var lastCode = 0
+            var sawLimit = false
+            var sawModel = false
+            for (model in GEMINI_FAST_MODELS) {
+                val (code, resp) = geminiHttp(
+                    "https://generativelanguage.googleapis.com/v1beta/models/" +
+                        model + ":generateContent", key, body,
+                    connectMs = 6000, readMs = 20000)
+                lastCode = code
+                if (code == 200) {
+                    state = ""
+                    reason = "Works · " + model
+                    bossPrefs().edit()
+                        .putString(KEY_GEMINI_MODEL, model)
+                        .putInt(KEY_GEMINI_SLOT, slot).apply()
+                    break
                 }
+                val err = geminiErrorText(resp)
+                lastErr = err
+                when {
+                    code == 429 -> {
+                        sawLimit = true
+                        if (geminiIsDailyLimit(err)) {
+                            markGeminiLimit(slot, model)
+                        }
+                    }
+                    code == 404 -> sawModel = true
+                    code == 401 ||
+                        ((code == 400 || code == 403) &&
+                            geminiKeyLooksWrong(err)) -> {
+                        state = "wrong"
+                        reason = "Wrong key. Gemini: " + err
+                        break
+                    }
+                    code == 403 -> sawModel = true
+                    code == -1 || code == -2 -> {
+                        state = ""
+                        reason = "Internet problem during test: " + err +
+                            " — check internet and tap Test again."
+                        break
+                    }
+                    code == 400 -> {
+                        state = "wrong"
+                        reason = "Gemini refused the test (status 400): " + err
+                        break
+                    }
+                    else -> { }
+                }
+            }
+            if (state.isEmpty() && reason.isEmpty()) {
+                when {
+                    sawLimit -> {
+                        state = "limit"
+                        reason = "Limit finished on every model tried. " +
+                            "Gemini: " + lastErr
+                    }
+                    sawModel -> {
+                        state = "model"
+                        reason = "No model available on this key. " +
+                            "Gemini: " + lastErr
+                    }
+                    else -> {
+                        state = ""
+                        reason = "Test did not finish (status " + lastCode +
+                            "). Gemini: " + lastErr
+                    }
+                }
+            }
+            val finalState = state
+            val finalReason = reason
+            runOnUiThread {
+                setGeminiSlotState(slot, finalState, finalReason)
+                statusView.text = "Key " + slot + ": " + finalReason
                 refreshApiKeys()
+                refreshBossCard()
             }
         }.start()
     }
 
     // Gemini REST call. Key header me jati hai, URL/log me kabhi nahi.
+    // -1 = internet, -2 = time khatm (agla model/key turant try ho).
     private fun geminiHttp(url: String, key: String,
-                           bodyJson: String?): Pair<Int, String> {
+                           bodyJson: String?,
+                           connectMs: Int = 6000,
+                           readMs: Int = 45000,
+                           onPartial: ((String) -> Unit)? = null):
+            Pair<Int, String> {
         var connection: HttpURLConnection? = null
         return try {
             connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 10000
-            connection.readTimeout = 45000
+            connection.connectTimeout = connectMs
+            connection.readTimeout = readMs
             connection.setRequestProperty("x-goog-api-key", key)
             if (bodyJson != null) {
                 connection.requestMethod = "POST"
@@ -2851,8 +2954,39 @@ class MainActivity : Activity() {
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream
                 else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            code to text
+            if (onPartial != null && code in 200..299 && stream != null) {
+                // Streaming: jawab tukdo me aata dikhe, intezaar kam lage.
+                val full = StringBuilder()
+                stream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        val trimmed = line.trim()
+                        if (!trimmed.startsWith("data:")) continue
+                        val json = trimmed.removePrefix("data:").trim()
+                        if (json.isEmpty() || json == "[DONE]") continue
+                        try {
+                            val cand = JSONObject(json)
+                                .optJSONArray("candidates")?.optJSONObject(0)
+                            val respParts = cand?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                            if (respParts != null) {
+                                for (i in 0 until respParts.length()) {
+                                    full.append(respParts.optJSONObject(i)
+                                        ?.optString("text") ?: "")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // Aadha tukda ignore, agla aayega.
+                        }
+                        if (full.isNotEmpty()) onPartial(full.toString())
+                    }
+                }
+                code to full.toString()
+            } else {
+                val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                code to text
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            -2 to "time finished waiting for Gemini"
         } catch (e: Exception) {
             -1 to (e.message ?: "internet problem")
         } finally {
@@ -2871,7 +3005,10 @@ class MainActivity : Activity() {
     // wajah Gemini ke shabdon me dikhti hai — generic jhooth nahi.
     private fun geminiCall(prompt: String, fileName: String = "",
                            fileMime: String = "",
-                           fileB64: String = ""): GeminiResult {
+                           fileB64: String = "",
+                           fastChat: Boolean = false,
+                           onPartial: ((String) -> Unit)? = null):
+            GeminiResult {
         val parts = JSONArray()
         var fullPrompt = prompt
         if (fileName.isNotEmpty() && fileB64.isNotEmpty()) {
@@ -2912,12 +3049,25 @@ class MainActivity : Activity() {
         var lastModel = ""
         var stopAll = false
         val wrongSlots = mutableSetOf<Int>()
-        for (model in GEMINI_MODELS) {
+        // Aam chat: tez model pehle. Bada kaam/plan: best model pehle.
+        val models = if (fastChat) GEMINI_FAST_MODELS else GEMINI_MODELS
+        // Jo key pichhli baar chali thi wahi pehle — ghumne me time nahi.
+        val lastSlot = bossPrefs().getInt(KEY_GEMINI_SLOT, 0)
+        val slots = (listOf(lastSlot) + (1..10).toList())
+            .filter { it in 1..10 }.distinct()
+        val startedAt = System.currentTimeMillis()
+        val deadlineMs = if (fastChat) 40000L else 100000L
+        for (model in models) {
             if (stopAll) break
-            for (slot in 1..10) {
+            for (slot in slots) {
                 if (stopAll) break
+                if (System.currentTimeMillis() - startedAt > deadlineMs) {
+                    stopAll = true
+                    break
+                }
                 if (slot in wrongSlots) continue
-                if (geminiSlotState(slot) != "ready") continue
+                val slotState = geminiSlotState(slot)
+                if (slotState != "ready" && slotState != "model") continue
                 if (geminiLimitedToday(slot, model)) {
                     preLimited++
                     continue
@@ -2925,11 +3075,17 @@ class MainActivity : Activity() {
                 val key = geminiKeyAt(slot)
                 if (key.isEmpty()) continue
                 attempts++
+                val streaming = onPartial != null
                 val (code, respBody) = geminiHttp(
                     "https://generativelanguage.googleapis.com/v1beta/models/" +
-                        model + ":generateContent", key, body)
+                        model + if (streaming)
+                            ":streamGenerateContent?alt=sse"
+                        else ":generateContent", key, body,
+                    connectMs = 6000,
+                    readMs = if (fastChat) 20000 else 45000,
+                    onPartial = onPartial)
                 if (code == 200) {
-                    val text = try {
+                    val text = if (streaming) respBody else try {
                         val cand = JSONObject(respBody)
                             .optJSONArray("candidates")?.optJSONObject(0)
                         val respParts = cand?.optJSONObject("content")
@@ -2947,7 +3103,9 @@ class MainActivity : Activity() {
                     }
                     if (text.isNotBlank()) {
                         bossPrefs().edit()
-                            .putString(KEY_GEMINI_MODEL, model).apply()
+                            .putString(KEY_GEMINI_MODEL, model)
+                            .putInt(KEY_GEMINI_SLOT, slot).apply()
+                        setGeminiSlotState(slot, "", "Works · " + model)
                         return GeminiResult(true, text.trim(), model, slot)
                     }
                     lastError = "Boss sent an empty reply."
@@ -2965,6 +3123,12 @@ class MainActivity : Activity() {
                         if (geminiIsDailyLimit(err)) {
                             dailyLimitHits++
                             markGeminiLimit(slot, model)
+                            if (GEMINI_MODELS.all {
+                                    geminiLimitedToday(slot, it) }) {
+                                setGeminiSlotState(slot, "limit",
+                                    "Daily limit finished on every " +
+                                        "model. Gemini: " + err)
+                            }
                         }
                         // Minute wala limit: din ka nishan nahi, agla
                         // model/key try hoga.
@@ -2979,7 +3143,11 @@ class MainActivity : Activity() {
                             geminiKeyLooksWrong(err)) -> {
                         wrongHits++
                         wrongSlots.add(slot)
-                        markGeminiWrong(slot)
+                        markGeminiWrong(slot, "Wrong key. Gemini: " + err)
+                    }
+                    code == -2 -> {
+                        // Time khatm: is model par ruko mat, agla try karo.
+                        break
                     }
                     code == 403 -> {
                         // Model ki permission dikkat ho sakti hai, key
@@ -3262,7 +3430,7 @@ class MainActivity : Activity() {
             bossSendButton.isEnabled = !bossBusy && !busy
             bossSendButton.alpha = if (bossSendButton.isEnabled) 1f else 0.45f
         }
-        if (bossBusy) {
+        if (bossBusy && !bossStreaming) {
             val typingRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -3407,21 +3575,48 @@ class MainActivity : Activity() {
         bossFileMime = pendingFileMime
         bossFileB64 = pendingFileB64
         clearPendingFile()
-        appendBossMessage("user", order +
-            if (bossFileName.isNotEmpty()) "\n[File: " + bossFileName + "]" else "")
+        // Typing dots turant: busy pehle, phir message.
         bossBusy = true
+        bossStreaming = false
         bossStopRequested = false
         bossStatusLabel.text = "Boss is thinking..."
+        appendBossMessage("user", order +
+            if (bossFileName.isNotEmpty()) "\n[File: " + bossFileName + "]" else "")
         refreshBossActions()
         refreshTabBadges()
-        val prompt = bossPlanPrompt(order)
+        // Aam baat ("hi", chhota sawaal): tez model, chhota prompt,
+        // jawab tukdo me (streaming). Bada kaam: best model + plan.
+        val simple = bossFileName.isEmpty() && isSimpleChat(order)
+        val prompt = if (simple) bossFastPrompt(order)
+            else bossPlanPrompt(order)
         val fileName = bossFileName
         val fileMime = bossFileMime
         val fileB64 = bossFileB64
+        var streamIndex = -1
+        var lastStreamUi = 0L
         Thread {
-            val result = geminiCall(prompt, fileName, fileMime, fileB64)
+            val result = geminiCall(prompt, fileName, fileMime, fileB64,
+                fastChat = simple,
+                onPartial = if (!simple) null else { partial ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastStreamUi > 150) {
+                        lastStreamUi = now
+                        runOnUiThread {
+                            if (bossStopRequested) return@runOnUiThread
+                            bossStreaming = true
+                            if (streamIndex < 0) {
+                                appendBossMessage("boss", partial)
+                                streamIndex = bossChat.lastIndex
+                            } else if (streamIndex < bossChat.size) {
+                                bossChat[streamIndex] = "boss" to partial
+                                renderBossChat()
+                            }
+                        }
+                    }
+                })
             runOnUiThread {
                 bossBusy = false
+                bossStreaming = false
                 refreshBossCard()
                 refreshTabBadges()
                 if (bossStopRequested) {
@@ -3439,9 +3634,54 @@ class MainActivity : Activity() {
                 }
                 bossStatusLabel.text = "Boss replied · " + result.model +
                     " · Key " + result.slot
-                handleBossReply(result.text)
+                if (simple) {
+                    if (streamIndex >= 0 && streamIndex < bossChat.size) {
+                        bossChat[streamIndex] = "boss" to result.text
+                        saveBossChat()
+                        renderBossChat()
+                    } else {
+                        appendBossMessage("boss", result.text)
+                    }
+                    refreshBossActions()
+                } else {
+                    handleBossReply(result.text)
+                }
             }
         }.start()
+    }
+
+    // Aam baat pehchano: salaam/chhota sawaal, kaam wala shabd nahi.
+    private fun isSimpleChat(order: String): Boolean {
+        val text = order.lowercase().trim()
+            .trim('.', '!', '?', ',', ' ')
+        val greetings = setOf("hi", "hello", "hey", "hu", "hii", "hlo",
+            "namaste", "salam", "assalamualaikum", "good morning",
+            "good evening", "good night", "kaise ho", "kese ho",
+            "kya haal hai", "kya hal hai", "thanks", "thank you",
+            "shukriya", "ok", "okay", "theek hai", "thik hai", "haan",
+            "han", "na", "nahi", "bye", "alvida")
+        if (text in greetings) return true
+        if (order.length > 90) return false
+        val workWords = listOf("banao", "bana", "render", "video",
+            "script", "order", "kaam", "worker", "manager", "file",
+            "edit", "voice", "image", "photo", "likho", "design",
+            "plan", "make", "create", "give", "assign", "task",
+            "thumbnail", "reel", "short", "cartoon", "kahani",
+            "story", "upload", "download", "zip", "code", "app")
+        if (workWords.any { text.contains(it) }) return false
+        if (employees.any {
+                text.contains(it.name.lowercase()) }) return false
+        return true
+    }
+
+    private fun bossFastPrompt(order: String): String {
+        val recent = bossChat.takeLast(4).joinToString("\n") {
+            (role, text) -> role + ": " + text.take(300)
+        }
+        return "You are the BOSS, friendly and quick. Reply directly " +
+            "in the same language as the user, short and natural. " +
+            "No JSON, no plan.\n\nRECENT CHAT:\n" + recent +
+            "\n\nUSER: " + order
     }
 
     private fun bossPlanPrompt(order: String): String {
@@ -6792,6 +7032,8 @@ class MainActivity : Activity() {
         private const val KEY_GEMINI_STATE_PREFIX = "gemini_key_state_"
         private const val KEY_GEMINI_LIMIT_PREFIX = "gemini_limit_"
         private const val KEY_GEMINI_MODEL = "gemini_last_model"
+        private const val KEY_GEMINI_REASON_PREFIX = "gemini_key_reason_"
+        private const val KEY_GEMINI_SLOT = "gemini_last_slot"
         private const val KEY_BOSS_CHAT = "boss_chat_v1"
         private const val KEY_MANAGER = "manager_id"
         private const val KEYSTORE_ALIAS = "muse_team_gemini_keys"
@@ -6799,6 +7041,11 @@ class MainActivity : Activity() {
             "gemini-3.8-flash", "gemini-3.6-flash",
             "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
             "gemini-2.5-flash", "gemini-2.5-flash-lite")
+        // Aam chat ke liye tez model pehle, best baad me.
+        private val GEMINI_FAST_MODELS = listOf(
+            "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite", "gemini-3.6-flash",
+            "gemini-2.5-flash", "gemini-3.8-flash")
         private const val NOTIF_CHANNEL = "kaam_khabar"
         private const val MAX_FILE_BYTES = 2 * 1024 * 1024
         private const val STATUS_UNKNOWN = "unknown"

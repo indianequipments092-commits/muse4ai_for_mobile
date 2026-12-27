@@ -1,6 +1,6 @@
 {
-  "versionCode": 15,
-  "versionName": "1.5-chat",
+  "versionCode": 16,
+  "versionName": "1.6-fast-keys",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss chat is now Style 1 Claude Cream: warm cream chat, small user bubble, clean Boss text with crown, balanced top bar, one round composer with attach and send inside, small stop icon, typing dots, elegant plan card and progress checklist. Limit fix: a per-minute Gemini limit is no longer treated as a full-day limit, old wrong limit marks are cleared once, and the exact Gemini reason shows in chat. Sign-ins, employees, keys and history stay."
+  "note": "Boss chat Style 1 Claude Cream plus fast replies and real key test. Normal chat like hi uses the fastest model first with a short prompt and the reply streams in pieces; typing dots show at once. Big work and plans still use the best model. Every API key slot now shows Ready / Wrong key / Limit finished / Model not available with the exact reason; Test asks Gemini for a real reply, spaces in a pasted key are cleaned by themselves, and a wrong or limited key never blocks Boss chat - the app moves to the next working key. Sign-ins, employees, keys and history stay."
 }
