@@ -4060,13 +4060,14 @@ class MainActivity : Activity() {
                         }
                         for (cell in cells) {
                             rowView.addView(markdownTextView(cell,
-                                14f, chatInk(), bold = first),
-                                LinearLayout.LayoutParams(0,
-                                    ViewGroup.LayoutParams
-                                        .WRAP_CONTENT, 1f).apply {
+                                14f, chatInk(), bold = first)
+                                .apply {
                                     setPadding(dp(4), dp(2),
                                         dp(4), dp(2))
-                                })
+                                },
+                                LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT, 1f))
                         }
                         table.addView(rowView)
                         first = false
@@ -8329,13 +8330,14 @@ class MainActivity : Activity() {
                 // Badi image (2-12 MB) chhoti karke bhejo taaki
                 // Muse inline limit par fail na ho. Usse badi
                 // image asal file bankar worker ko jayegi.
-                var sendFile = cacheFile
+                var sendFile: java.io.File = cacheFile
+                    ?: throw Exception("file did not open")
                 var sendSize = total
                 if (mime.startsWith("image/") &&
                     total > 2 * 1024 * 1024 &&
                     total <= 12 * 1024 * 1024) {
                     try {
-                        val bytes = cacheFile.readBytes()
+                        val bytes = sendFile.readBytes()
                         val bmp = android.graphics.BitmapFactory
                             .decodeByteArray(bytes, 0, bytes.size)
                         if (bmp != null) {
@@ -8358,7 +8360,7 @@ class MainActivity : Activity() {
                                     java.util.UUID.randomUUID()
                                         .toString() + ".jpg")
                                 small.writeBytes(out.toByteArray())
-                                cacheFile.delete()
+                                sendFile.delete()
                                 sendFile = small
                                 sendSize = small.length()
                                 mime = "image/jpeg"

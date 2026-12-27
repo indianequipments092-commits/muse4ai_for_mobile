@@ -26,8 +26,8 @@ android {
         applicationId = "com.muse4ai.mobiletest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "1.14-chat-saaf"
+        versionCode = 25
+        versionName = "1.15-fix"
     }
 
     signingConfigs {
