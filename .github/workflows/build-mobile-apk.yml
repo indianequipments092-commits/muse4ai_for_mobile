@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -58,3 +58,20 @@ jobs:
           name: muse4ai-mobile-test-apk
           path: mobile/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # Automatic update ke liye: har green build ka APK GitHub Release
+      # par app-debug.apk naam se publish hota hai. App isi stable URL
+      # se download karta hai:
+      # releases/latest/download/app-debug.apk
+      - name: Publish APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('mobile/version.json'))['versionName'])")
+          gh release create "mobile-v$VERSION" \
+            mobile/app/build/outputs/apk/debug/app-debug.apk \
+            --title "Muse4AI Mobile $VERSION" \
+            --notes "Automatic update APK" \
+            --latest \
+          || gh release upload "mobile-v$VERSION" \
+            mobile/app/build/outputs/apk/debug/app-debug.apk --clobber
