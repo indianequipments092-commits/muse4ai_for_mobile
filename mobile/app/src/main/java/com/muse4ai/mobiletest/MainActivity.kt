@@ -4448,7 +4448,7 @@ class MainActivity : Activity() {
                     suppressDrainStatus = true
                     finishCurrent(emp, "")
                 } else if (obj.optBoolean("probeOnly")) {
-                    statusView.text = emp.name +  — signed in. Now you can send " +
+                    statusView.text = emp.name + " — signed in. Now you can send " +
                         "an order, or tap Open."
                     suppressDrainStatus = true
                     finishCurrent(emp, "")
