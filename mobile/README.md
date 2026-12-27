@@ -1,4 +1,4 @@
-# Muse Team (1.6-fast-keys)
+# Muse Team (1.7-boss-sach)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,22 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.6-fast-keys
+## What is new in 1.7-boss-sach
+
+- Boss never lies: "message both workers" / "talk to them" makes a plan
+  card. "Sent" is only said after you tap "Send plan to workers" and the
+  real order goes. Each worker reply shows in Boss chat with a waiting
+  checklist (who replied, who is still waiting, failure reason).
+- Boss has full teaching in its prompt: what it does (plan, split work,
+  check, account), what it never does (no ffmpeg/render/file making, no
+  false "sent", no invented worker replies, cannot tap Allow, never asks
+  for keys/passwords). Guide lists the same for the user.
+- Three-dot chat menu: new chat, history, search, folders
+  (Work/Scripts/Ideas), pin, archive/restore, rename, share, export .txt,
+  delete, Best/Fast model, API Keys status, clear all. Old chat stays as
+  Main chat.
+
+## What was new in 1.6-fast-keys
 
 - **Fast Boss replies:** normal chat ("hi", a short question) uses
   the fastest model first with a short prompt, typing dots show at

@@ -306,6 +306,18 @@ class MainActivity : Activity() {
     private var bossFileMime = ""
     private var bossFileB64 = ""
     private val bossChat = mutableListOf<Pair<String, String>>()
+    // Boss chats: kai chat, pin/archive/folder ke saath (three-dot menu).
+    private data class BossSession(
+        val id: String, var title: String, var pinned: Boolean,
+        var archived: Boolean, var folder: String, var updated: Long,
+        val messages: MutableList<Pair<String, String>>)
+    private val bossSessions = mutableListOf<BossSession>()
+    private var activeBossSessionId = ""
+    private var bossPlanWorkers = listOf<String>()
+    private lateinit var bossMenuContainer: FrameLayout
+    private lateinit var bossMenuList: LinearLayout
+    private var bossMenuQuery = ""
+    private var bossMenuFolder = "All"
     private val themeButtons = LinkedHashMap<String, Button>()
     private var currentTheme = "light"
     // Connect cache: employee ka gateway page zinda rakho, har order
@@ -1638,9 +1650,9 @@ class MainActivity : Activity() {
         })
         bossBar.addView(bossTitleRow, LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        bossBar.addView(bossIconButton(R.drawable.ic_trash, "Clear chat",
-            chatMuted(), Color.TRANSPARENT, Color.TRANSPARENT) {
-            confirmClearBossChat()
+        bossBar.addView(bossIconButton(R.drawable.ic_more, "Chat menu",
+            chatInk(), Color.TRANSPARENT, Color.TRANSPARENT) {
+            openBossMenu()
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         bossContainer.addView(bossBar)
         bossStatusLabel = label("", 12.5f, chatMuted()).apply {
@@ -1721,6 +1733,95 @@ class MainActivity : Activity() {
         })
         root.addView(bossContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- Boss three-dot advance menu (drawer) ----
+        bossMenuContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(90, 0, 0, 0))
+            visibility = View.GONE
+            setOnClickListener { closeBossMenu() }
+        }
+        val menuPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(chatBg())
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+        }
+        val menuHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        menuHead.addView(label("Chats", 20f, chatInk()).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        menuHead.addView(bossIconButton(R.drawable.ic_back, "Close menu",
+            chatInk(), Color.TRANSPARENT, Color.TRANSPARENT) {
+            closeBossMenu()
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        menuPanel.addView(menuHead)
+        val newChatBtn = button("New chat", track = false, primary = true,
+            iconRes = R.drawable.ic_add) { newBossChat() }
+        newChatBtn.background = roundedBackground(chatAccent(),
+            chatAccent(), 999)
+        menuPanel.addView(row(newChatBtn))
+        val searchInput = EditText(this).apply {
+            hint = "Search chats..."
+            textSize = 15f
+            setTextColor(chatInk())
+            setHintTextColor(chatMuted())
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = roundedBackground(chatCard(), chatBorder(), 999)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(c: CharSequence?,
+                    a: Int, b: Int, d: Int) {}
+                override fun onTextChanged(c: CharSequence?,
+                    a: Int, b: Int, d: Int) {
+                    bossMenuQuery = c?.toString()?.trim()?.lowercase() ?: ""
+                    renderBossMenu()
+                }
+                override fun afterTextChanged(e: Editable?) {}
+            })
+        }
+        menuPanel.addView(searchInput, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8); bottomMargin = dp(4)
+        })
+        val folderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        for (folder in listOf("All", "Work", "Scripts", "Ideas")) {
+            val chip = button(folder, track = false) {
+                bossMenuFolder = folder
+                renderBossMenu()
+            }
+            chip.minHeight = dp(40)
+            chip.textSize = 13.5f
+            chip.background = roundedBackground(chatCard(), chatBorder(), 999)
+            chip.setTextColor(chatInk())
+            folderRow.addView(chip, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(8); topMargin = dp(4)
+            })
+        }
+        menuPanel.addView(folderRow)
+        bossMenuList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val menuScroll = ScrollView(this).apply {
+            addView(bossMenuList, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        menuPanel.addView(menuScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        bossMenuContainer.addView(menuPanel, FrameLayout.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.86).toInt(),
+            ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+        root.addView(bossMenuContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
 
         // ---- API Keys screen ----
         apiKeysContainer = LinearLayout(this).apply {
@@ -3200,30 +3301,391 @@ class MainActivity : Activity() {
 
     // ---------- Boss chat ----------
 
+    private fun activeBossSession(): BossSession? =
+        bossSessions.firstOrNull { it.id == activeBossSessionId }
+
     private fun loadBossChat() {
-        val raw = bossPrefs().getString(KEY_BOSS_CHAT, null) ?: return
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val role = o.optString("role")
-                val text = o.optString("text")
-                if (role.isNotEmpty() && text.isNotEmpty()) {
-                    bossChat.add(role to text)
+        val raw = bossPrefs().getString(KEY_BOSS_CHATS, null)
+        if (raw != null) {
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val msgs = mutableListOf<Pair<String, String>>()
+                    val ma = o.optJSONArray("messages")
+                    if (ma != null) for (j in 0 until ma.length()) {
+                        val m = ma.optJSONObject(j) ?: continue
+                        val role = m.optString("role")
+                        val text = m.optString("text")
+                        if (role.isNotEmpty() && text.isNotEmpty()) {
+                            msgs.add(role to text)
+                        }
+                    }
+                    bossSessions.add(BossSession(
+                        o.optString("id").ifEmpty {
+                            "chat" + System.currentTimeMillis() + i },
+                        o.optString("title").ifEmpty { "Chat" },
+                        o.optBoolean("pinned"), o.optBoolean("archived"),
+                        o.optString("folder").ifEmpty { "Work" },
+                        o.optLong("updated"), msgs))
                 }
+            } catch (e: Exception) {
+                bossSessions.clear()
             }
-        } catch (e: Exception) {
-            bossChat.clear()
         }
+        if (bossSessions.isEmpty()) {
+            // Purani ek chat bache: boss_chat_v1 se Main chat banao.
+            val msgs = mutableListOf<Pair<String, String>>()
+            val old = bossPrefs().getString(KEY_BOSS_CHAT, null)
+            if (old != null) {
+                try {
+                    val arr = JSONArray(old)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val role = o.optString("role")
+                        val text = o.optString("text")
+                        if (role.isNotEmpty() && text.isNotEmpty()) {
+                            msgs.add(role to text)
+                        }
+                    }
+                } catch (e: Exception) { msgs.clear() }
+            }
+            bossSessions.add(BossSession("main", "Main chat", false,
+                false, "Work", System.currentTimeMillis(), msgs))
+        }
+        activeBossSessionId = bossPrefs().getString(KEY_BOSS_ACTIVE, null)
+            ?.takeIf { id -> bossSessions.any { it.id == id } }
+            ?: bossSessions.maxByOrNull { it.updated }?.id ?: "main"
+        bossChat.clear()
+        activeBossSession()?.let { bossChat.addAll(it.messages) }
         while (bossChat.size > 100) bossChat.removeAt(0)
     }
 
-    private fun saveBossChat() {
+    private fun saveBossSessions() {
         val arr = JSONArray()
-        for ((role, text) in bossChat.takeLast(100)) {
-            arr.put(JSONObject().put("role", role).put("text", text))
+        for (sess in bossSessions.take(60)) {
+            val ma = JSONArray()
+            for ((role, text) in sess.messages.takeLast(100)) {
+                ma.put(JSONObject().put("role", role).put("text", text))
+            }
+            arr.put(JSONObject().put("id", sess.id)
+                .put("title", sess.title).put("pinned", sess.pinned)
+                .put("archived", sess.archived).put("folder", sess.folder)
+                .put("updated", sess.updated).put("messages", ma))
         }
-        bossPrefs().edit().putString(KEY_BOSS_CHAT, arr.toString()).apply()
+        bossPrefs().edit().putString(KEY_BOSS_CHATS, arr.toString())
+            .putString(KEY_BOSS_ACTIVE, activeBossSessionId).apply()
+    }
+
+    private fun saveBossChat() {
+        val sess = activeBossSession() ?: return
+        sess.messages.clear()
+        sess.messages.addAll(bossChat.takeLast(100))
+        sess.updated = System.currentTimeMillis()
+        if (sess.title == "New chat" || sess.title == "Main chat") {
+            bossChat.firstOrNull { it.first == "user" }?.second
+                ?.lineSequence()?.firstOrNull()?.take(42)
+                ?.takeIf { it.isNotBlank() }?.let { sess.title = it }
+        }
+        saveBossSessions()
+    }
+
+    // ---------- Boss three-dot menu ----------
+    private fun openBossMenu() {
+        renderBossMenu()
+        bossMenuContainer.visibility = View.VISIBLE
+    }
+
+    private fun closeBossMenu() {
+        if (::bossMenuContainer.isInitialized) {
+            bossMenuContainer.visibility = View.GONE
+        }
+    }
+
+    private fun switchBossChat(sess: BossSession) {
+        if (bossBusy || busy) {
+            bossStatusLabel.text = "Work is running. Let it finish first."
+            return
+        }
+        saveBossChat()
+        activeBossSessionId = sess.id
+        bossChat.clear()
+        bossChat.addAll(sess.messages)
+        bossPendingPlan = null
+        saveBossSessions()
+        closeBossMenu()
+        renderBossChat()
+        bossStatusLabel.text = sess.title
+    }
+
+    private fun newBossChat() {
+        if (bossBusy || busy) {
+            bossStatusLabel.text = "Work is running. Let it finish first."
+            return
+        }
+        saveBossChat()
+        val sess = BossSession("chat" + System.currentTimeMillis(),
+            "New chat", false, false,
+            if (bossMenuFolder == "All") "Work" else bossMenuFolder,
+            System.currentTimeMillis(), mutableListOf())
+        bossSessions.add(0, sess)
+        activeBossSessionId = sess.id
+        bossChat.clear()
+        bossPendingPlan = null
+        saveBossSessions()
+        closeBossMenu()
+        renderBossChat()
+        bossStatusLabel.text = "New chat. Tell the BOSS your work."
+    }
+
+    private fun bossMenuSection(title: String) {
+        bossMenuList.addView(label(title, 13f, chatMuted()).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(2), dp(14), 0, dp(2))
+        })
+    }
+
+    private fun bossChatRow(sess: BossSession) {
+        val rowView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(6), dp(10))
+            background = roundedBackground(
+                if (sess.id == activeBossSessionId) chatSoft()
+                else chatCard(), chatBorder(), 16)
+            setOnClickListener { switchBossChat(sess) }
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        col.addView(label(
+            (if (sess.pinned) "★ " else "") + sess.title,
+            15f, chatInk()).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        val last = sess.messages.lastOrNull()?.second
+            ?.replace("\n", " ")?.take(60) ?: "No messages yet"
+        col.addView(label(last, 12.5f, chatMuted()).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        rowView.addView(col, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        rowView.addView(bossIconButton(R.drawable.ic_more, "Chat options",
+            chatMuted(), Color.TRANSPARENT, Color.TRANSPARENT) {
+            bossChatOptions(sess)
+        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        bossMenuList.addView(rowView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(7) })
+    }
+
+    private fun renderBossMenu() {
+        if (!::bossMenuList.isInitialized) return
+        bossMenuList.removeAllViews()
+        val visible = bossSessions.filter { sess ->
+            (bossMenuFolder == "All" || sess.folder == bossMenuFolder) &&
+                (bossMenuQuery.isEmpty() ||
+                    sess.title.lowercase().contains(bossMenuQuery) ||
+                    sess.messages.any {
+                        it.second.lowercase().contains(bossMenuQuery) })
+        }.sortedWith(compareByDescending<BossSession> { it.pinned }
+            .thenByDescending { it.updated })
+        val pinned = visible.filter { it.pinned && !it.archived }
+        val recent = visible.filter { !it.pinned && !it.archived }
+        val archived = visible.filter { it.archived }
+        if (pinned.isNotEmpty()) {
+            bossMenuSection("PINNED")
+            pinned.forEach { bossChatRow(it) }
+        }
+        bossMenuSection("RECENT CHATS")
+        if (recent.isEmpty() && pinned.isEmpty()) {
+            bossMenuList.addView(label("No chats here yet.", 14f,
+                chatMuted()))
+        }
+        recent.forEach { bossChatRow(it) }
+        if (archived.isNotEmpty()) {
+            bossMenuSection("ARCHIVED")
+            archived.forEach { bossChatRow(it) }
+        }
+        bossMenuSection("MODEL")
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        for ((mode, name) in listOf("best" to "Best", "fast" to "Fast")) {
+            val b = button(name, track = false) {
+                bossPrefs().edit().putString(KEY_BOSS_MODE, mode).apply()
+                renderBossMenu()
+            }
+            b.minHeight = dp(44)
+            val on = bossModelMode() == mode
+            b.background = roundedBackground(
+                if (on) chatAccent() else chatCard(),
+                if (on) chatAccent() else chatBorder(), 999)
+            b.setTextColor(if (on) Color.WHITE else chatInk())
+            modeRow.addView(b, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            })
+        }
+        bossMenuList.addView(modeRow)
+        bossMenuSection("MORE")
+        val keysBtn = button("API Keys · " + geminiReadyCount() +
+            " of 10 ready", track = false, iconRes = R.drawable.ic_key) {
+            closeBossMenu()
+            openApiKeys()
+        }
+        keysBtn.background = roundedBackground(chatCard(), chatBorder(), 16)
+        keysBtn.setTextColor(chatInk())
+        bossMenuList.addView(row(keysBtn))
+        val clearBtn = button("Clear this chat", track = false,
+            iconRes = R.drawable.ic_trash) {
+            closeBossMenu()
+            confirmClearBossChat()
+        }
+        clearBtn.background = roundedBackground(chatCard(), chatBorder(), 16)
+        clearBtn.setTextColor(chatInk())
+        bossMenuList.addView(row(clearBtn))
+        val clearAll = button("Clear all chats", track = false,
+            iconRes = R.drawable.ic_trash) { confirmClearAllBossChats() }
+        clearAll.background = roundedBackground(chatCard(), chatBorder(), 16)
+        clearAll.setTextColor(chatInk())
+        bossMenuList.addView(row(clearAll))
+    }
+
+    private fun bossModelMode(): String =
+        bossPrefs().getString(KEY_BOSS_MODE, "best") ?: "best"
+
+    private fun bossChatOptions(sess: BossSession) {
+        val items = arrayOf(
+            if (sess.pinned) "Unpin" else "Pin",
+            "Rename",
+            "Folder: Work", "Folder: Scripts", "Folder: Ideas",
+            if (sess.archived) "Restore from archive" else "Archive",
+            "Share chat", "Export .txt", "Delete chat")
+        AlertDialog.Builder(this)
+            .setTitle(sess.title)
+            .setItems(items) { _, which ->
+                when (items[which]) {
+                    "Pin" -> sess.pinned = true
+                    "Unpin" -> sess.pinned = false
+                    "Archive" -> sess.archived = true
+                    "Restore from archive" -> sess.archived = false
+                    "Folder: Work" -> sess.folder = "Work"
+                    "Folder: Scripts" -> sess.folder = "Scripts"
+                    "Folder: Ideas" -> sess.folder = "Ideas"
+                    "Rename" -> renameBossChat(sess)
+                    "Share chat" -> shareBossChat(sess)
+                    "Export .txt" -> exportBossChat(sess)
+                    "Delete chat" -> deleteBossChat(sess)
+                }
+                saveBossSessions()
+                renderBossMenu()
+            }
+            .show()
+    }
+
+    private fun renameBossChat(sess: BossSession) {
+        val edit = EditText(this).apply {
+            setText(sess.title)
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename chat")
+            .setView(edit)
+            .setPositiveButton("Save") { _, _ ->
+                val name = edit.text.toString().trim()
+                if (name.isNotEmpty()) sess.title = name.take(60)
+                saveBossSessions()
+                renderBossMenu()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun bossChatText(sess: BossSession): String =
+        sess.messages.joinToString("\n\n") { (role, text) ->
+            (when (role) {
+                "user" -> "You"
+                "boss", "plan", "final" -> "BOSS"
+                else -> "Note"
+            }) + ": " + text
+        }
+
+    private fun shareBossChat(sess: BossSession) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, sess.title)
+                putExtra(Intent.EXTRA_TEXT, bossChatText(sess))
+            }
+            startActivity(Intent.createChooser(intent, "Share chat"))
+        } catch (e: Exception) {
+            bossStatusLabel.text = "Share page did not open."
+        }
+    }
+
+    private fun exportBossChat(sess: BossSession) {
+        pendingSaveText = bossChatText(sess)
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE,
+                    sess.title.replace(Regex("[^A-Za-z0-9 ]"), "")
+                        .trim().ifEmpty { "boss-chat" } + ".txt")
+            }
+            startActivityForResult(intent, REQ_SAVE_TXT)
+        } catch (e: Exception) {
+            bossStatusLabel.text = "Save page did not open."
+        }
+    }
+
+    private fun deleteBossChat(sess: BossSession) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete this chat?")
+            .setMessage(sess.title)
+            .setPositiveButton("Delete") { _, _ ->
+                bossSessions.remove(sess)
+                if (bossSessions.isEmpty()) {
+                    bossSessions.add(BossSession("main", "Main chat",
+                        false, false, "Work",
+                        System.currentTimeMillis(), mutableListOf()))
+                }
+                if (activeBossSessionId == sess.id) {
+                    val next = bossSessions.firstOrNull { !it.archived }
+                        ?: bossSessions.first()
+                    activeBossSessionId = next.id
+                    bossChat.clear()
+                    bossChat.addAll(next.messages)
+                    renderBossChat()
+                }
+                saveBossSessions()
+                renderBossMenu()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmClearAllBossChats() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear all chats?")
+            .setMessage("All Boss chats will leave the phone.")
+            .setPositiveButton("Yes, clear all") { _, _ ->
+                bossSessions.clear()
+                bossSessions.add(BossSession("main", "Main chat", false,
+                    false, "Work", System.currentTimeMillis(),
+                    mutableListOf()))
+                activeBossSessionId = "main"
+                bossChat.clear()
+                saveBossSessions()
+                renderBossMenu()
+                renderBossChat()
+            }
+            .setNegativeButton("No", null)
+            .show()
     }
 
     private fun appendBossMessage(role: String, text: String) {
@@ -3587,6 +4049,7 @@ class MainActivity : Activity() {
         // Aam baat ("hi", chhota sawaal): tez model, chhota prompt,
         // jawab tukdo me (streaming). Bada kaam: best model + plan.
         val simple = bossFileName.isEmpty() && isSimpleChat(order)
+        val fastMode = simple || bossModelMode() == "fast"
         val prompt = if (simple) bossFastPrompt(order)
             else bossPlanPrompt(order)
         val fileName = bossFileName
@@ -3596,8 +4059,9 @@ class MainActivity : Activity() {
         var lastStreamUi = 0L
         Thread {
             val result = geminiCall(prompt, fileName, fileMime, fileB64,
-                fastChat = simple,
-                onPartial = if (!simple) null else { partial ->
+                fastChat = fastMode,
+                onPartial = if (!simple) null else { partial0 ->
+                    val partial = bossTruthGuard(partial0)
                     val now = System.currentTimeMillis()
                     if (now - lastStreamUi > 150) {
                         lastStreamUi = now
@@ -3636,11 +4100,13 @@ class MainActivity : Activity() {
                     " · Key " + result.slot
                 if (simple) {
                     if (streamIndex >= 0 && streamIndex < bossChat.size) {
-                        bossChat[streamIndex] = "boss" to result.text
+                        bossChat[streamIndex] = "boss" to
+                            bossTruthGuard(result.text)
                         saveBossChat()
                         renderBossChat()
                     } else {
-                        appendBossMessage("boss", result.text)
+                        appendBossMessage("boss",
+                            bossTruthGuard(result.text))
                     }
                     refreshBossActions()
                 } else {
@@ -3667,20 +4133,87 @@ class MainActivity : Activity() {
             "edit", "voice", "image", "photo", "likho", "design",
             "plan", "make", "create", "give", "assign", "task",
             "thumbnail", "reel", "short", "cartoon", "kahani",
-            "story", "upload", "download", "zip", "code", "app")
+            "story", "upload", "download", "zip", "code", "app",
+            // Worker ko message/kaam dene wali baat hamesha plan hai,
+            // aam chat nahi — warna Boss bina bheje "bhej diya" bolta hai.
+            "dono", "sabko", "sab ko", "msg", "message", "bhejo",
+            "bhej", "bolo", "bol do", "baat karo", "baat kar",
+            "usse", "unse", "usko", "unko", "ko bolo", "se pooch",
+            "poochho", "pucho", "team", "employee", "send", "tell",
+            "ask", "talk to", "message them", "both")
         if (workWords.any { text.contains(it) }) return false
         if (employees.any {
                 text.contains(it.name.lowercase()) }) return false
         return true
     }
 
+    // Boss ko poori siksha: kya karta hai, kya nahi, kya karna chahiye.
+    private fun bossTeaching(): String {
+        val mgr = manager()
+        val team = employees.joinToString("\n") { emp ->
+            "- " + emp.name +
+                (if (emp.id == managerId()) " [MANAGER]" else " [WORKER]") +
+                (if (emp.role.isNotEmpty()) " (" + emp.role + ")" else "") +
+                " · " + statusText(emp) +
+                if (emp.paused) " · paused" else ""
+        }
+        return "WHO YOU ARE: You are the BOSS (Gemini), the brain of " +
+            "this team. Talk short, clear and in the user's own " +
+            "language. No confusing or strange talk.\n" +
+            "WHAT YOU DO: understand the order, make a plan, split " +
+            "work (workers make raw parts, the Manager makes one " +
+            "final file), show a plan card, watch progress, show " +
+            "each worker's real reply, join the final answer, give " +
+            "the account (who did what). Normal questions: answer " +
+            "directly, short.\n" +
+            "WHAT YOU NEVER DO: you have NO tools — no ffmpeg, no " +
+            "render, no edit, no image/video/file making. Never " +
+            "claim you made, edited, rendered or joined anything. " +
+            "NEVER say \"sent\", \"bhej diya\", \"message sent\" or " +
+            "\"done\" for worker work unless the app has really " +
+            "sent it after the user taps \"Send plan to workers\" " +
+            "and the worker reply has really come. Before that, " +
+            "only say the plan is ready and waiting for the user's " +
+            "OK. Never invent a worker reply. You cannot tap " +
+            "Allow/approval — only the user can. Never ask for API " +
+            "keys or passwords. Never give false news.\n" +
+            "HOW WORK FLOWS: work order (also \"message both\", " +
+            "\"talk to them\", \"tell T2\") -> you make a plan " +
+            "card -> user confirms -> app sends the real order -> " +
+            "each worker's real reply shows in chat -> Manager " +
+            "does final assembly when a final file is needed -> " +
+            "you check and give the final account. If something " +
+            "fails or is late, say the true reason and the next " +
+            "step, short.\n" +
+            "TEAM (Manager: " + (mgr?.name ?: "not chosen yet") +
+            "):\n" + team + "\n"
+    }
+
+    // App logic se jhooth roko: bina bheje "bhej diya/sent" aaye to
+    // sach wali line se badal do.
+    private fun bossTruthGuard(text: String): String {
+        val claims = listOf("bhej diya", "bhej diya hai",
+            "message sent", "messages sent", "sent to both",
+            "sent them", "i have sent", "i sent", "ho gaya hai",
+            "kar diya hai", "done, sent")
+        val low = text.lowercase()
+        if (claims.none { low.contains(it) }) return text
+        return "Abhi kuch bheja nahi hai. Main plan bana kar dunga, " +
+            "tum \"Send plan to workers\" dabao ge tab asal order " +
+            "jayega aur har worker ka reply yahi chat me aayega."
+    }
+
     private fun bossFastPrompt(order: String): String {
         val recent = bossChat.takeLast(4).joinToString("\n") {
             (role, text) -> role + ": " + text.take(300)
         }
-        return "You are the BOSS, friendly and quick. Reply directly " +
-            "in the same language as the user, short and natural. " +
-            "No JSON, no plan.\n\nRECENT CHAT:\n" + recent +
+        return bossTeaching() +
+            "\nThis is normal chat. Reply directly in the same " +
+            "language as the user, short and natural. No JSON, no " +
+            "plan. You cannot message workers in normal chat — if " +
+            "the user wants work or a message sent to workers, say " +
+            "you will make a plan card for their OK. Never say " +
+            "sent/done for worker work.\n\nRECENT CHAT:\n" + recent +
             "\n\nUSER: " + order
     }
 
@@ -3696,11 +4229,9 @@ class MainActivity : Activity() {
         val recent = bossChat.takeLast(12).joinToString("\n") { (role, text) ->
             role + ": " + text.take(600)
         }
-        return "You are the BOSS. You are only the brain: you think, plan, " +
-            "give orders and check. You have NO tools — no ffmpeg, no " +
-            "rendering, no editing, no file making. Never claim you made, " +
-            "edited, rendered or joined anything yourself. Everything is " +
-            "made by Muse accounts below.\n\n" +
+        return bossTeaching() + "\n" +
+            "You are only the brain: you think, plan, give orders " +
+            "and check. Everything is made by Muse accounts below.\n\n" +
             "ROLES:\n" +
             "1) BOSS (you): plan, order, final check and account.\n" +
             "2) MANAGER (" + (mgr?.name ?: "not chosen yet") + "): a Muse " +
@@ -3718,7 +4249,15 @@ class MainActivity : Activity() {
             "RECENT CHAT:\n" + recent + "\n\n" +
             "USER'S NEW MESSAGE:\n" + order + "\n\n" +
             "Decide: normal question/chat -> answer directly. Work -> " +
-            "make a plan. Raw-part tasks go only to WORKERS who are " +
+            "make a plan. If the user only wants a message sent or " +
+            "to talk to workers (like \"message both\", \"talk to " +
+            "them\", \"tell T2\"), that IS work: make a plan with " +
+            "one task for each named worker, or every ready worker " +
+            "for \"both/all\", task = the exact message to send " +
+            "and ask for their reply, needs_manager=false. In the " +
+            "plan reply NEVER say sent/done — only that the plan " +
+            "is ready for the user's OK. Reply short, in the " +
+            "user's language, no strange talk. Raw-part tasks go only to WORKERS who are " +
             "signed in and not paused (never give raw tasks to the " +
             "Manager when a worker is ready). Set needs_manager=true " +
             "when a final file must be edited/rendered/joined (video, " +
@@ -3752,15 +4291,15 @@ class MainActivity : Activity() {
         }
         if (obj == null) {
             // JSON nahi aaya to seedha chat jawab mano.
-            appendBossMessage("boss", raw)
+            appendBossMessage("boss", bossTruthGuard(raw))
             refreshBossActions()
             return
         }
         val type = obj.optString("type")
         val reply = obj.optString("reply")
         if (type != "plan") {
-            appendBossMessage("boss",
-                if (reply.isNotBlank()) reply else raw)
+            appendBossMessage("boss", bossTruthGuard(
+                if (reply.isNotBlank()) reply else raw))
             refreshBossActions()
             return
         }
@@ -3802,7 +4341,9 @@ class MainActivity : Activity() {
         }
         bossPendingPlan = plan
         val sb = StringBuilder()
-        if (reply.isNotBlank()) sb.append(reply).append("\n\n")
+        if (reply.isNotBlank()) {
+            sb.append(bossTruthGuard(reply)).append("\n\n")
+        }
         sb.append("Plan — who gets what work:")
         for ((empId, task) in plan) {
             val emp = employeeById(empId) ?: continue
@@ -3875,22 +4416,32 @@ class MainActivity : Activity() {
         flowStage = "boss_working"
         stopRequested = false
         bossStopRequested = false
+        bossPlanWorkers = jobs.map { it.employeeId }
         updateActiveTask("running — work assigned by Boss")
-        appendBossMessage("system", "Plan confirmed. Raw work sent to " +
-            jobs.size + " worker(s)." +
-            if (bossNeedsManager) " Then Manager " +
-                (manager()?.name ?: "") + " will make one final file."
-            else "")
-        bossStatusLabel.text = "Workers are working..."
-        refreshBossActions()
         if (!enqueue(jobs)) {
             flowStage = "none"
+            bossPlanWorkers = listOf()
             updateActiveTask("failed — work not sent", terminal = true)
             appendBossMessage("boss",
                 "Work could not be sent. Let running work finish, " +
                     "then tell me the work again.")
+            bossStatusLabel.text = "Work was not sent."
             refreshBossActions()
+            return
         }
+        // Asal order gaya, ab hi sent bolo — har worker checklist.
+        appendBossMessage("system", "Plan confirmed. Order sent to " +
+            jobs.size + " worker(s)." +
+            if (bossNeedsManager) " Then Manager " +
+                (manager()?.name ?: "") + " will make one final file."
+            else "")
+        for (job in jobs) {
+            val emp = employeeById(job.employeeId)
+            appendBossMessage("system", (emp?.name ?: "Worker") +
+                " — order sent, reply waiting...")
+        }
+        bossStatusLabel.text = "Workers are working..."
+        refreshBossActions()
     }
 
     private fun cancelBossPlan() {
@@ -5378,12 +5929,24 @@ class MainActivity : Activity() {
         }
         if (flowStage == "boss_working" && finishedJob?.tag == "worker" &&
             blockText.isNotEmpty()) {
+            val failed = blockText.contains("failed") ||
+                blockText.contains("not understood")
+            val waiting = bossPlanWorkers.filter {
+                it !in workerReplies.keys }
+                .mapNotNull { employeeById(it)?.name }
             appendBossMessage("system", emp.name +
-                if (blockText.contains("failed")) " could not finish."
-                else " finished.")
+                if (failed) " — reply did not come. Reason below."
+                else " — reply received." +
+                if (waiting.isEmpty()) " All worker replies are in."
+                else " Waiting for: " + waiting.joinToString(", ") + ".")
+            appendBossMessage("boss", emp.name +
+                if (failed) " could not reply:\n" else " reply:\n" +
+                (workerReplies[emp.id] ?: blockText).take(3000))
             bossStatusLabel.text = emp.name +
-                if (blockText.contains("failed")) " could not finish."
-                else " finished."
+                if (failed) " could not finish."
+                else " finished." +
+                if (waiting.isEmpty()) ""
+                else " Waiting for " + waiting.joinToString(", ") + "."
         }
         saveEmployees()
         refreshList()
@@ -6989,6 +7552,9 @@ class MainActivity : Activity() {
         if (::apiKeysContainer.isInitialized &&
             apiKeysContainer.visibility == View.VISIBLE) {
             closeApiKeys()
+        } else if (::bossMenuContainer.isInitialized &&
+            bossMenuContainer.visibility == View.VISIBLE) {
+            closeBossMenu()
         } else if (::bossContainer.isInitialized &&
             bossContainer.visibility == View.VISIBLE) {
             closeBossChat()
@@ -7035,6 +7601,9 @@ class MainActivity : Activity() {
         private const val KEY_GEMINI_REASON_PREFIX = "gemini_key_reason_"
         private const val KEY_GEMINI_SLOT = "gemini_last_slot"
         private const val KEY_BOSS_CHAT = "boss_chat_v1"
+        private const val KEY_BOSS_CHATS = "boss_chats_v2"
+        private const val KEY_BOSS_ACTIVE = "boss_active_chat"
+        private const val KEY_BOSS_MODE = "boss_model_mode"
         private const val KEY_MANAGER = "manager_id"
         private const val KEYSTORE_ALIAS = "muse_team_gemini_keys"
         private val GEMINI_MODELS = listOf(
@@ -7059,6 +7628,20 @@ class MainActivity : Activity() {
 
 
         private const val GUIDE_TEXT =
+            "WHAT THE BOSS DOES\n" +
+            "• Understands your order and makes a plan card.\n" +
+            "• Splits work: workers make raw parts, the Manager " +
+            "makes one final file.\n" +
+            "• Shows each worker's real reply and gives the final " +
+            "account.\n" +
+            "• Answers normal questions directly, short and clear.\n\n" +
+            "WHAT THE BOSS DOES NOT DO\n" +
+            "• No image, video, file, render or ffmpeg — Muse " +
+            "workers and the Manager make everything.\n" +
+            "• Never says \"sent\" before you tap \"Send plan to " +
+            "workers\" and the real order goes.\n" +
+            "• Cannot tap Allow/approval — only you can.\n" +
+            "• Never asks for API keys or passwords in chat.\n\n" +
             "BOSS, MANAGER, WORKERS\n" +
             "BOSS (Gemini) is only the brain: plan, order, check. The " +
             "Boss has no ffmpeg or tools and cannot make or join files. " +

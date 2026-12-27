@@ -1,6 +1,6 @@
 {
-  "versionCode": 16,
-  "versionName": "1.6-fast-keys",
+  "versionCode": 17,
+  "versionName": "1.7-boss-sach",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss chat Style 1 Claude Cream plus fast replies and real key test. Normal chat like hi uses the fastest model first with a short prompt and the reply streams in pieces; typing dots show at once. Big work and plans still use the best model. Every API key slot now shows Ready / Wrong key / Limit finished / Model not available with the exact reason; Test asks Gemini for a real reply, spaces in a pasted key are cleaned by themselves, and a wrong or limited key never blocks Boss chat - the app moves to the next working key. Sign-ins, employees, keys and history stay."
+  "note": "Boss never lies now: saying message both workers or talk to them makes a plan card, and sent is only said after you tap Send plan to workers and the real order goes. Each worker reply shows in Boss chat with a waiting checklist. Boss has full teaching of what it does and does not do. New three-dot chat menu: new chat, history, search, folders, pin, archive and restore, rename, share, export, delete, Best/Fast model and API Keys status. Old Boss chat stays as Main chat. Sign-ins, employees and keys stay."
 }
