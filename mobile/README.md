@@ -1,4 +1,4 @@
-# Muse Team (1.9-color)
+# Muse Team (1.10-fix)
 
 A mobile app like Muse4AI with three roles:
 

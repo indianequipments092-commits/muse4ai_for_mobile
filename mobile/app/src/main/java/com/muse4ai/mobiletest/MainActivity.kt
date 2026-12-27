@@ -259,6 +259,7 @@ class MainActivity : Activity() {
     private lateinit var detailSkillInput: EditText
     private lateinit var detailSkillsContainer: LinearLayout
     private var detailProfilePath = "IDENTITY.md"
+    private val profileFetching = mutableSetOf<String>()
     private val profileFileButtons = LinkedHashMap<String, Button>()
     private var pendingBackupBytes: ByteArray? = null
     private lateinit var notifToggleButton: Button
@@ -304,6 +305,7 @@ class MainActivity : Activity() {
     @Volatile private var geminiConnection: HttpURLConnection? = null
     @Volatile private var geminiThread: Thread? = null
     private var bossWorkOrder = ""
+    private var bossWorkSessionId = ""
     private var bossPendingPlan: List<Pair<String, String>>? = null
     private var bossOrder = ""
     private var bossManagerTask = ""
@@ -540,10 +542,10 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    // Work chal raha ho to action button band, taaki double-tap se
-    // wahi order do baar na jaye. Update download ke time bhi band.
+    // Button kabhi band/freeze nahi: kaam background/line me chale,
+    // screen hamesha touch ho. Sirf update download par band.
     private fun refreshActionStates() {
-        val enabled = !busy && !updateDownloading
+        val enabled = !updateDownloading
         for (b in actionButtons) {
             b.isEnabled = enabled
             b.alpha = if (enabled) 1f else 0.45f
@@ -1496,6 +1498,7 @@ class MainActivity : Activity() {
             profileFileButtons, { detailProfilePath }) {
             detailProfilePath = it
             refreshProfilePathLabel()
+            profileRead()
         })
         detailProfilePathLabel = label("")
         profileSection.addView(detailProfilePathLabel)
@@ -2222,8 +2225,8 @@ class MainActivity : Activity() {
     // Wahi order dobara chalao, usi tareeke se jis se pehle gaya tha.
     private fun runTaskAgain() {
         val task = openTask() ?: return
-        if (busy || updateDownloading) {
-            statusView.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            statusView.text = "Update download ho raha hai, thoda ruko."
             return
         }
         closeTaskPage()
@@ -2318,8 +2321,8 @@ class MainActivity : Activity() {
                     statusView.text = "Employee not found. Pick one in Team."
                     return@button
                 }
-                if (busy || updateDownloading) {
-                    statusView.text = "Work is running. Let it finish first."
+                if (updateDownloading) {
+                    statusView.text = "Update download ho raha hai, thoda ruko."
                     return@button
                 }
                 if (emp.paused) {
@@ -3441,8 +3444,10 @@ class MainActivity : Activity() {
     }
 
     private fun switchBossChat(sess: BossSession) {
-        if (bossBusy || busy) {
-            bossStatusLabel.text = "Work is running. Let it finish first."
+        if (bossBusy) {
+            bossStatusLabel.text = "Bro, Boss jawab de raha hai — " +
+                "ek pal ruko, phir chat badlo. Background kaam " +
+                "chal raha ho to bhi chat badal sakte ho."
             return
         }
         saveBossChat()
@@ -3457,8 +3462,10 @@ class MainActivity : Activity() {
     }
 
     private fun newBossChat() {
-        if (bossBusy || busy) {
-            bossStatusLabel.text = "Work is running. Let it finish first."
+        if (bossBusy) {
+            bossStatusLabel.text = "Bro, Boss jawab de raha hai — " +
+                "ek pal ruko, phir chat badlo. Background kaam " +
+                "chal raha ho to bhi chat badal sakte ho."
             return
         }
         saveBossChat()
@@ -3756,6 +3763,22 @@ class MainActivity : Activity() {
     }
 
     private fun appendBossMessage(role: String, text: String) {
+        // Background kaam ka reply/final usi chat me jaye jahan order
+        // diya tha, chahe user dusri chat me baat kar raha ho.
+        if ((role == "system" || role == "final") &&
+            bossWorkSessionId.isNotEmpty() &&
+            bossWorkSessionId != activeBossSessionId) {
+            val sess = bossSessions.firstOrNull {
+                it.id == bossWorkSessionId }
+            if (sess != null) {
+                sess.messages.add(role to text)
+                while (sess.messages.size > 100) sess.messages.removeAt(0)
+                sess.updated = System.currentTimeMillis()
+                saveBossSessions()
+                updateBossProgress()
+                return
+            }
+        }
         bossChat.add(role to text)
         while (bossChat.size > 100) bossChat.removeAt(0)
         saveBossChat()
@@ -4130,8 +4153,8 @@ class MainActivity : Activity() {
             // Boss pehle jawab de raha hai: message line me, jawab
             // aate hi khud chalega. Chat band nahi hoti.
             if (pendingFileName.isNotEmpty()) {
-                bossStatusLabel.text = "Bro, file wala message Boss " +
-                    "ke jawab ke baad bhejna, file abhi lagi rahegi."
+                bossStatusLabel.text = "Bro, file ke saath message " +
+                    "line me hai, Boss jawab dete hi file ke saath jayega."
                 bossQueuedMessages.add(order)
             } else {
                 bossQueuedMessages.add(order)
@@ -4490,6 +4513,7 @@ class MainActivity : Activity() {
         }
         bossPendingPlan = plan
         bossWorkOrder = bossOrder
+        bossWorkSessionId = activeBossSessionId
         val sb = StringBuilder()
         if (reply.isNotBlank()) {
             sb.append(bossTruthGuard(reply)).append("\n\n")
@@ -4844,7 +4868,7 @@ class MainActivity : Activity() {
                 track = false, primary = true) {
                 openEmployeePage(emp, approvalMode = true)
             }
-            openButton.isEnabled = !busy && !updateDownloading
+            openButton.isEnabled = !updateDownloading
             openButton.alpha = if (openButton.isEnabled) 1f else 0.45f
             val blp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -4883,7 +4907,7 @@ class MainActivity : Activity() {
     }
 
     private fun queueApprovalCheckFor(emp: Employee) {
-        if (busy || updateDownloading) return
+        if (updateDownloading) return
         if (emp.status == STATUS_LOGIN_NAHI) {
             refreshApprovalList()
             return
@@ -4953,8 +4977,8 @@ class MainActivity : Activity() {
     }
 
     private fun queueApprovalCheck() {
-        if (busy || updateDownloading) {
-            statusView.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            statusView.text = "Update download ho raha hai, thoda ruko."
             return
         }
         val targets = employees.filter { it.status != STATUS_LOGIN_NAHI }
@@ -5291,7 +5315,7 @@ class MainActivity : Activity() {
             statusView.text = "Pick an employee from the list first."
             return
         }
-        if (busy && currentJob?.employeeId == emp.id) {
+        if (emp.id in activeJobs) {
             statusView.text = emp.name + " is receiving an order, let it finish first."
             return
         }
@@ -5441,10 +5465,7 @@ class MainActivity : Activity() {
 
     private fun openEmployeePage(emp: Employee, approvalMode: Boolean,
                                  openMode: Boolean = false) {
-        if (busy) {
-            statusView.text = "An order is being sent, let it finish first."
-            return
-        }
+        // Background kaam chale to bhi Muse page khule (asal rang me).
         closeSignIn(destroyOnly = true)
         val webView = createWebView(emp, signInContainer)
         if (webView == null) {
@@ -5545,8 +5566,8 @@ class MainActivity : Activity() {
     }
 
     private fun queueProbeFor(emp: Employee) {
-        if (busy || updateDownloading) {
-            statusView.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            statusView.text = "Update download ho raha hai, thoda ruko."
             return
         }
         statusView.text = emp.name + "'s sign-in is being checked..."
@@ -5716,7 +5737,8 @@ class MainActivity : Activity() {
         while (queue.isNotEmpty() && activeJobs.size < 3) {
             val idx = queue.indexOfFirst { it.employeeId !in activeJobs }
             if (idx < 0) break
-            val job = queue.removeAt(idx)
+            val job = queue.elementAt(idx)
+            queue.remove(job)
             val emp = employeeById(job.employeeId)
             if (emp == null) continue
             startJob(emp, job)
@@ -5754,11 +5776,16 @@ class MainActivity : Activity() {
             if (activeTokens[token] == emp.id) {
                 evictGateway(emp.id)
                 finishCurrent(emp, emp.name + " — failed\n" +
-                    "No reply in 4 minutes. Check internet and send again.")
+                    if (job.tag.startsWith("profile_"))
+                        "Profile fetch time khatm (45 second). " +
+                            "Internet/sign-in check karke phir tap karo."
+                    else "No reply in 4 minutes. Check internet and send again.")
             }
         }
         activeWatchdogs[emp.id] = wd
-        handler.postDelayed(wd, 4 * 60 * 1000L)
+        handler.postDelayed(wd,
+            if (job.tag.startsWith("profile_")) 45 * 1000L
+            else 4 * 60 * 1000L)
 
         val cached = gatewayCache[emp.id]
         if (cached != null && emp.id in gatewayReady) {
@@ -6019,15 +6046,20 @@ class MainActivity : Activity() {
                         "Profile file work failed: " +
                             obj.optString("message")
                     }
-                    if (::detailProfileStatus.isInitialized) {
-                        detailProfileStatus.text = msg
+                    profileFetching.remove(
+                        emp.id + "|" + (job.profilePath))
+                    val cacheNote = if (job.profilePath.isNotEmpty() &&
+                        profileCacheGet(emp, job.profilePath) != null)
+                        " Cache wala purana text dikh raha hai, " +
+                            "baaki button chalte rahenge."
+                    else " Baaki button chalte rahenge, phir tap karo."
+                    if (::detailProfileStatus.isInitialized &&
+                        selectedId == emp.id) {
+                        detailProfileStatus.text = msg + cacheNote
                     }
                     statusView.text = msg
                     suppressDrainStatus = true
                     finishCurrent(emp, "")
-                    if (::detailContainer.isInitialized &&
-                        detailContainer.visibility == View.VISIBLE &&
-                        selectedId == emp.id) openEmployeeDetail(emp)
                     return
                 }
                 if (job?.tag == "login_check") {
@@ -6154,7 +6186,7 @@ class MainActivity : Activity() {
             finishedJob.counted = true
         }
         activeWatchdogs.remove(emp.id)?.let { handler.removeCallbacks(it) }
-        val doneTokens = activeTokens.filterValues { it == emp.id }.keys
+        val doneTokens = activeTokens.filterValues { it == emp.id }.keys.toList()
         for (t in doneTokens) activeTokens.remove(t)
         val doneWebView = activeWebViews.remove(emp.id)
         doneWebView?.let {
@@ -6189,7 +6221,7 @@ class MainActivity : Activity() {
                 else " — reply received." +
                 if (waiting.isEmpty()) " All worker replies are in."
                 else " Waiting for: " + waiting.joinToString(", ") + ".")
-            appendBossMessage("boss", emp.name +
+            appendBossMessage("system", emp.name +
                 if (failed) " could not reply:\n" else " reply:\n" +
                 (workerReplies[emp.id] ?: blockText).take(3000))
             bossStatusLabel.text = emp.name +
@@ -7009,8 +7041,8 @@ class MainActivity : Activity() {
             statusView.text = "Pick an employee first."
             return null
         }
-        if (busy || updateDownloading) {
-            statusView.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            statusView.text = "Update download ho raha hai, thoda ruko."
             return null
         }
         if (emp.status == STATUS_LOGIN_NAHI) {
@@ -7023,11 +7055,39 @@ class MainActivity : Activity() {
         return emp
     }
 
+    private fun profileCacheKey(emp: Employee, path: String) =
+        "profile_cache_" + emp.id + "_" + path
+
+    private fun profileCacheGet(emp: Employee, path: String): String? =
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(profileCacheKey(emp, path), null)
+
+    private fun profileCachePut(emp: Employee, path: String,
+                                content: String) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(profileCacheKey(emp, path), content).apply()
+    }
+
+    // Background fetch: cache turant dikhe, peeche se taza aaye.
+    // Screen/button kabhi band nahi hote.
     private fun profileRead() {
         val emp = profileEmployeeOrError() ?: return
-        detailProfileStatus.text = detailProfilePath + " Reading from Muse..."
-        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_read",
-            profilePath = detailProfilePath)))
+        val path = detailProfilePath
+        val cached = profileCacheGet(emp, path)
+        if (cached != null) {
+            detailProfileInput.setText(cached)
+            detailProfileStatus.text = path +
+                " cache se turant dikha raha hu, peeche se taza " +
+                "la raha hu..."
+        } else {
+            detailProfileStatus.text = path +
+                " peeche se la raha hu... baaki button chalte rahenge."
+        }
+        val key = emp.id + "|" + path
+        if (key in profileFetching) return
+        profileFetching.add(key)
+        enqueue(listOf(Job(emp.id, "", probeOnly = false,
+            tag = "profile_read", profilePath = path)))
     }
 
     private fun profileWrite() {
@@ -7046,9 +7106,46 @@ class MainActivity : Activity() {
 
     private fun profileListSkills() {
         val emp = profileEmployeeOrError() ?: return
-        detailProfileStatus.text = "Getting skills list from Muse..."
-        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_list",
+        val cached = profileCacheGet(emp, "workspace/custom-skills")
+        if (cached != null) {
+            renderSkillsList(cached.split("\n").filter { it.isNotEmpty() })
+            detailProfileStatus.text =
+                "Skills cache se turant dikha raha hu, peeche se " +
+                    "taza la raha hu..."
+        } else {
+            detailProfileStatus.text =
+                "Skills list peeche se la raha hu... baaki button " +
+                    "chalte rahenge."
+        }
+        val key = emp.id + "|workspace/custom-skills"
+        if (key in profileFetching) return
+        profileFetching.add(key)
+        enqueue(listOf(Job(emp.id, "", probeOnly = false,
+            tag = "profile_list",
             profilePath = "workspace/custom-skills")))
+    }
+
+    private fun renderSkillsList(names: List<String>) {
+        if (!::detailSkillsContainer.isInitialized) return
+        detailSkillsContainer.removeAllViews()
+        if (names.isEmpty()) {
+            detailSkillsContainer.addView(label(
+                "No skill found. Write a name below to save a new skill."))
+        }
+        for (name in names) {
+            val b = button(name, track = false) {
+                detailSkillInput.setText(name)
+                detailProfileStatus.text = name +
+                    " selected. Tap \"Read skill\"."
+            }
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            val blp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp.topMargin = dp(6)
+            detailSkillsContainer.addView(b, blp)
+        }
     }
 
     private fun skillPathOrError(): String? {
@@ -7069,9 +7166,7 @@ class MainActivity : Activity() {
         val path = skillPathOrError() ?: return
         detailProfilePath = path
         refreshProfilePathLabel()
-        detailProfileStatus.text = path + " Reading from Muse..."
-        enqueue(listOf(Job(emp.id, "", probeOnly = false, tag = "profile_read",
-            profilePath = path)))
+        profileRead()
     }
 
     private fun skillWrite() {
@@ -7088,13 +7183,16 @@ class MainActivity : Activity() {
         when (mode) {
             "profile_read" -> {
                 val content = obj.optString("content")
-                if (::detailProfileInput.isInitialized) {
+                profileFetching.remove(emp.id + "|" + path)
+                profileCachePut(emp, path, content)
+                if (::detailProfileInput.isInitialized &&
+                    selectedId == emp.id && detailProfilePath == path) {
                     detailProfileInput.setText(content)
                 }
-                val msg = path + " read (" +
+                val msg = path + " taza aa gaya (" +
                     content.toByteArray(Charsets.UTF_8).size + " byte). " +
-                    "Edit it and tap \"Save to Muse\"."
-                detailProfileStatus.text = msg
+                    "Edit karke \"Save to Muse\" dabao."
+                if (selectedId == emp.id) detailProfileStatus.text = msg
                 statusView.text = emp.name + " of " + path + " read."
             }
             "profile_write" -> {
@@ -7118,30 +7216,12 @@ class MainActivity : Activity() {
                         if (name.isNotEmpty()) names.add(name)
                     }
                 }
-                if (::detailSkillsContainer.isInitialized) {
-                    detailSkillsContainer.removeAllViews()
-                    if (names.isEmpty()) {
-                        detailSkillsContainer.addView(label(
-                            "No skill found. Write a name below to save a new " +
-                                "skill."))
-                    }
-                    for (name in names) {
-                        val b = button(name, track = false) {
-                            detailSkillInput.setText(name)
-                            detailProfileStatus.text = name +
-                                " selected. Tap \"Read skill\"."
-                        }
-                        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                        b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                        val blp = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT)
-                        blp.topMargin = dp(6)
-                        detailSkillsContainer.addView(b, blp)
-                    }
-                }
-                val msg = "Skills list aa gayi: " + names.size + " skill."
-                detailProfileStatus.text = msg
+                profileFetching.remove(emp.id + "|" + path)
+                profileCachePut(emp, path, names.joinToString("\n"))
+                if (selectedId == emp.id) renderSkillsList(names)
+                val msg = "Skills list taza aa gayi: " + names.size +
+                    " skill."
+                if (selectedId == emp.id) detailProfileStatus.text = msg
                 statusView.text = emp.name + " of " + msg
             }
         }
@@ -7994,7 +8074,7 @@ class MainActivity : Activity() {
               }
               async function readProfileFile(path) {
                 var maxBytes = 200 * 1024;
-                var start = await window.__msg.pfsReadStart(path, maxBytes, 30000);
+                var start = await window.__msg.pfsReadStart(path, maxBytes, 12000);
                 if (!start || !start.fid) {
                   var st = start ? start.status : null;
                   if (st === 404) {
@@ -8010,7 +8090,7 @@ class MainActivity : Activity() {
                 }
                 var bytes = [];
                 for (var i = 0; i < 50; i++) {
-                  var piece = await window.__msg.fileNext(start.fid, 30000);
+                  var piece = await window.__msg.fileNext(start.fid, 12000);
                   if (piece && piece.b64) {
                     var bin = atob(piece.b64);
                     for (var j = 0; j < bin.length; j++) {

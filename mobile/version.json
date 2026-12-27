@@ -1,6 +1,6 @@
 {
-  "versionCode": 19,
-  "versionName": "1.9-color",
+  "versionCode": 20,
+  "versionName": "1.10-fix",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Muse page now opens in its real colours \u2014 Dark theme no longer makes it black and white. Also: Stop is instant, work runs in the background while you keep chatting with the Boss, a progress strip shows whose reply is waiting, all workers run together and replies are checked fast. Boss talks like MH11: bro-wali Hinglish, short and clear, problems told at once, never lies. Sign-ins, employees, keys and chats stay."
+  "note": "Buttons never freeze: Identity/Soul/Memory/Skills fetch in the background, cached text shows instantly then refreshes behind, short timeout with exact reason. Also: Stop instant, background work with progress strip, fast worker replies, Muse page in real colours, Boss talks like MH11, approval/login check and Muse page open while work runs. Sign-ins, employees, keys and chats stay."
 }
