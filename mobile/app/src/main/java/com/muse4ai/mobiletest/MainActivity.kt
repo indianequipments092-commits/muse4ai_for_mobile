@@ -2435,6 +2435,59 @@ class MainActivity : Activity() {
         }
     }
 
+    // Key phone me bandh kar rakhi jati hai (Android Keystore AES/GCM).
+    // Backup/log/chat me kabhi nahi jati.
+    private fun geminiSecretKey(): javax.crypto.SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build())
+        return gen.generateKey()
+    }
+
+    private fun encryptGeminiKey(key: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, geminiSecretKey())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val data = Base64.encodeToString(
+            cipher.doFinal(key.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        return iv + ":" + data
+    }
+
+    private fun decryptGeminiKey(stored: String): String = try {
+        val parts = stored.split(":", limit = 2)
+        if (parts.size != 2) "" else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, geminiSecretKey(),
+                GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+            String(cipher.doFinal(
+                Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+        }
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun geminiKeyAt(slot: Int): String {
+        val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, null)
+            ?: return ""
+        return decryptGeminiKey(stored).trim()
+    }
+
+    private fun geminiSlotState(slot: Int): String {
+        val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, null)
+        if (stored.isNullOrEmpty()) return "empty"
+        if (bossPrefs().getString(KEY_GEMINI_STATE_PREFIX + slot, "") == "wrong") {
+            return "wrong"
+        }
+        return if (geminiKeyAt(slot).isEmpty()) "wrong" else "ready"
+    }
+
     private fun geminiReadyCount(): Int =
         (1..10).count { geminiSlotState(it) == "ready" }
 
@@ -2646,8 +2699,8 @@ class MainActivity : Activity() {
         var connection: HttpURLConnection? = null
         return try {
             connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 15000
-            connection.readTimeout = 120000
+            connection.connectTimeout = 10000
+            connection.readTimeout = 45000
             connection.setRequestProperty("x-goog-api-key", key)
             if (bodyJson != null) {
                 connection.requestMethod = "POST"
@@ -2707,17 +2760,18 @@ class MainActivity : Activity() {
         parts.put(JSONObject().put("text", fullPrompt))
         val body = JSONObject()
             .put("contents", JSONArray().put(
-                JSONObject().put("parts", parts)))
-            .put("generationConfig", JSONObject()
-                .put("temperature", 0.7)
-                .put("maxOutputTokens", 8192))
+                JSONObject().put("role", "user").put("parts", parts)))
             .toString()
         var sawLimit = false
         var sawWrong = false
         var lastError = ""
+        var lastCode = 0
+        var stopAll = false
         val wrongSlots = mutableSetOf<Int>()
         for (model in GEMINI_MODELS) {
+            if (stopAll) break
             for (slot in 1..10) {
+                if (stopAll) break
                 if (slot in wrongSlots) continue
                 if (geminiSlotState(slot) != "ready") continue
                 if (geminiLimitedToday(slot, model)) {
@@ -2756,6 +2810,7 @@ class MainActivity : Activity() {
                 }
                 val err = geminiErrorText(respBody)
                 lastError = err
+                lastCode = code
                 when {
                     code == 429 -> {
                         sawLimit = true
@@ -2775,8 +2830,18 @@ class MainActivity : Activity() {
                         wrongSlots.add(slot)
                         markGeminiWrong(slot)
                     }
+                    code == 400 -> {
+                        // Request galat hai: har model/key par wahi galti
+                        // aayegi, isliye exact wajah turant dikhao.
+                        stopAll = true
+                    }
+                    code == -1 -> {
+                        // Internet nahi: ghumane se kuch nahi hoga.
+                        stopAll = true
+                    }
                     else -> {
-                        // Internet/server dikkat: dusri key/model try karo.
+                        // Server dikkat: agla model try karo.
+                        break
                     }
                 }
             }
@@ -2794,9 +2859,13 @@ class MainActivity : Activity() {
                 errorMsg = "The saved key looks wrong. Open Settings, " +
                     "API Keys, and check the key.")
             else -> GeminiResult(false, errorKind = "fail",
-                errorMsg = "Boss could not reply. Check internet and " +
-                    "try again." +
-                    if (lastError.isNotEmpty()) "\n(" + lastError + ")" else "")
+                errorMsg = "Boss could not reply" +
+                    (if (lastCode != 0) " (status " + lastCode + ")" else "") +
+                    ". " +
+                    (if (lastCode == -1)
+                        "Check internet and try again."
+                    else "Exact reason from Gemini:") +
+                    if (lastError.isNotEmpty()) "\n" + lastError else "")
         }
     }
 
@@ -2894,6 +2963,14 @@ class MainActivity : Activity() {
         if (::bossSendButton.isInitialized) {
             bossSendButton.isEnabled = !bossBusy && !busy
             bossSendButton.alpha = if (bossSendButton.isEnabled) 1f else 0.45f
+        }
+        if (bossBusy) {
+            bossActionContainer.addView(label("Boss is typing...",
+                15f, colMuted).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            })
+            return
         }
         if (geminiReadyCount() == 0 && bossPendingPlan == null) {
             bossActionContainer.addView(label(

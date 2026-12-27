@@ -1,6 +1,6 @@
 {
-  "versionCode": 13,
-  "versionName": "1.3-light-dark",
+  "versionCode": 14,
+  "versionName": "1.4-boss-fix",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "UI now matches the Boss design: big green BOSS card with crown, pills and Chat with Boss button on Team, Work is only the task list with New work Talk to BOSS at the bottom, Settings has one API Keys button. Earlier Minimal look, theme only Light or Dark. Boss, Manager and keys stay. Sign-ins, employees and history stay."
+  "note": "Boss chat fix: Gemini request fixed for new models, exact error now shows in chat, Boss is typing shows while waiting, hi gets a direct reply. UI matches the Boss design, earlier Minimal look, theme only Light or Dark. Sign-ins, employees, keys and history stay."
 }

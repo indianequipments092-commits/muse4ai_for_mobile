@@ -1,4 +1,4 @@
-# Muse Team (1.3-light-dark)
+# Muse Team (1.4-boss-fix)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,11 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.3-light-dark (includes 1.2-manager)
+## What is new in 1.4-boss-fix (includes 1.3)
+
+- **Boss chat fix:** Gemini request format fixed for the new
+  models, exact Gemini error shows in chat (never silent),
+  "Boss is typing..." while waiting, normal chat gets a direct reply.
 
 - **Earlier Minimal look is back:** light background, white cards,
   green accent. **Theme means only Light / Dark** in Settings;
