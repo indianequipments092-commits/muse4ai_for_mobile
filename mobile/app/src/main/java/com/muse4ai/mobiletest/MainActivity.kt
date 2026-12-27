@@ -320,6 +320,7 @@ class MainActivity : Activity() {
     private var bossFileSize = 0
     private var bossFileB64 = ""
     private val bossChat = mutableListOf<Pair<String, String>>()
+    private val bossExpandedCards = mutableSetOf<Int>()
     // Boss chats: kai chat, pin/archive/folder ke saath (three-dot menu).
     private data class BossSession(
         val id: String, var title: String, var pinned: Boolean,
@@ -3853,7 +3854,8 @@ class MainActivity : Activity() {
             })
             bossMessages.addView(empty)
         }
-        for ((role, text) in bossChat) {
+        for ((msgIndex, pair) in bossChat.withIndex()) {
+            val (role, text) = pair
             when (role) {
                 "user" -> {
                     val bubble = TextView(this).apply {
@@ -3930,7 +3932,77 @@ class MainActivity : Activity() {
                     })
                 }
                 else -> {
-                    // boss / plan / final: avatar + saaf text ya card.
+                    if (role.startsWith("worker:") || role == "final") {
+                        // Worker/Final alag saaf card: upar naam bada,
+                        // andar asal reply, lamba ho to pehle chhota.
+                        val isFinal = role == "final"
+                        val title = if (isFinal)
+                            text.lineSequence().firstOrNull()
+                                ?.takeIf { it.startsWith("Final") }
+                                ?: "Final"
+                            else role.removePrefix("worker:")
+                        val bodyText = if (isFinal &&
+                            text.startsWith(title))
+                            text.removePrefix(title).trim() else text
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(14), dp(12), dp(14), dp(10))
+                            background = roundedBackground(chatCard(),
+                                if (isFinal) chatAccent()
+                                else chatBorder(), 18,
+                                if (isFinal) 2 else 1)
+                        }
+                        card.addView(label(
+                            (if (isFinal) "\u2605 " else "") + title,
+                            16f, chatInk()).apply {
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(0, 0, 0, dp(6))
+                        })
+                        val expanded = msgIndex in bossExpandedCards
+                        val shown = if (!expanded &&
+                            bodyText.length > 600)
+                            bodyText.take(600) + "\u2026" else bodyText
+                        card.addView(label(shown, 15f, chatInk()).apply {
+                            setLineSpacing(0f, 1.4f)
+                            setTextIsSelectable(true)
+                        })
+                        val btnRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(0, dp(6), 0, 0)
+                        }
+                        if (bodyText.length > 600) {
+                            btnRow.addView(button(
+                                if (expanded) "Show less"
+                                else "Show full reply",
+                                track = false) {
+                                if (expanded)
+                                    bossExpandedCards.remove(msgIndex)
+                                else bossExpandedCards.add(msgIndex)
+                                renderBossChat()
+                            })
+                        }
+                        btnRow.addView(bossIconButton(R.drawable.ic_copy,
+                            "Copy reply", chatMuted(),
+                            Color.TRANSPARENT, Color.TRANSPARENT) {
+                            copyBossText(bodyText)
+                        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+                        if (isFinal) {
+                            btnRow.addView(bossIconButton(
+                                R.drawable.ic_share, "Share final answer",
+                                chatMuted(), Color.TRANSPARENT,
+                                Color.TRANSPARENT) { shareFinal() },
+                                LinearLayout.LayoutParams(dp(38), dp(38)))
+                        }
+                        card.addView(btnRow)
+                        bossMessages.addView(card,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT)
+                                .apply { topMargin = dp(14) })
+                        continue
+                    }
+                    // boss / plan: avatar + saaf text ya card.
                     val rowView = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                     }
@@ -4374,7 +4446,11 @@ class MainActivity : Activity() {
             "fix it. Lead the team like a leader: split the work, " +
             "watch everyone, give the full account at the end. " +
             "Quality first, speed after. No confusing or strange " +
-            "talk.\n" +
+            "talk. SPEAK SHORT, ALWAYS: 2-4 lines only, no long " +
+            "lecture, no repeating what workers said (their " +
+            "replies show in their own cards). Final account: " +
+            "maximum 6 short lines unless the user asked for " +
+            "long content itself.\n" +
             "WHAT YOU DO: understand the order, make a plan, split " +
             "work (workers make raw parts, the Manager makes one " +
             "final file), show a plan card, watch progress, show " +
@@ -4806,8 +4882,12 @@ class MainActivity : Activity() {
             sb.append(") final assembly reply and file info:\n")
             sb.append(managerReply.take(12000)).append("\n")
         }
-        sb.append("\nGive the final answer clearly in one place, in the " +
-            "same language as the order. If a final file was made, " +
+        sb.append("\nGive the final answer SHORT: maximum 6 lines, " +
+            "in the same language as the order. Do not repeat " +
+            "worker replies word for word — they are already in " +
+            "their own cards. Only: what is done, final file " +
+            "name/path if any, anything failed, 1-2 line account. " +
+            "If a final file was made, " +
             "clearly write its name/path from the Manager reply. If a " +
             "worker or Manager failed, clearly say that part was not " +
             "done — do not claim you made it. At the end give a short " +
@@ -4842,7 +4922,9 @@ class MainActivity : Activity() {
                         if (taskFailCount > 0) "done — some part failed"
                         else "done", result.text, terminal = true)
                     appendBossMessage("final",
-                        "Final answer:\n\n" + result.text +
+                        "Final" + (manager()?.let {
+                            " — Manager " + it.name } ?: "") +
+                            "\n\n" + result.text +
                             if (filesNote.isEmpty()) ""
                             else "\n\n" + filesNote)
                     bossStatusLabel.text = "Done · " + result.model +
@@ -6254,6 +6336,9 @@ class MainActivity : Activity() {
             appendBossMessage("system", "Manager " + emp.name +
                 if (blockText.contains("failed")) " could not finish."
                 else " finished the final file.")
+            if (managerReply.isNotEmpty())
+                appendBossMessage("worker:Manager " + emp.name,
+                    managerReply)
         }
         if (flowStage == "boss_working" && finishedJob?.tag == "worker" &&
             blockText.isNotEmpty()) {
@@ -6267,9 +6352,8 @@ class MainActivity : Activity() {
                 else " — reply received." +
                 if (waiting.isEmpty()) " All worker replies are in."
                 else " Waiting for: " + waiting.joinToString(", ") + ".")
-            appendBossMessage("system", emp.name +
-                if (failed) " could not reply:\n" else " reply:\n" +
-                (workerReplies[emp.id] ?: blockText).take(3000))
+            appendBossMessage("worker:" + emp.name,
+                workerReplies[emp.id] ?: blockText)
             bossStatusLabel.text = emp.name +
                 if (failed) " could not finish."
                 else " finished." +

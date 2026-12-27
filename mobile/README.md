@@ -1,4 +1,4 @@
-# Muse Team (1.11-file)
+# Muse Team (1.12-chat)
 
 A mobile app like Muse4AI with three roles:
 

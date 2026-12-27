@@ -1,6 +1,6 @@
 {
-  "versionCode": 21,
-  "versionName": "1.11-file",
+  "versionCode": 22,
+  "versionName": "1.12-chat",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Every file type sends now: zip, image, video, audio, pdf, doc, txt, all up to 10 MB. Big files upload in pieces with progress. Boss reads image/pdf/audio/video/text himself; zip and doc go as the real file to workers and Manager, and Boss says so plainly instead of failing silently. Sign-ins, employees, keys and chats stay."
+  "note": "Clean chat: Boss speaks in 2-4 short lines, every worker reply comes in its own card with the worker name on top (long reply opens with Show full reply, copy button on the card), Final comes in its own card with the Manager name, progress stays one small line. Also every file type sends up to 10 MB and signed-in workers show Open, never Sign-in. Sign-ins, employees, keys and chats stay."
 }
