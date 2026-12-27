@@ -45,7 +45,14 @@ import java.util.ArrayDeque
 import java.util.UUID
 
 /**
- * Step 2: employee layer.
+ * Step 3: employee + master layer.
+ *
+ * - Master: ek chuna hua signed-in employee boss banta hai. User bada
+ *   order deta hai, master sirf JSON plan deta hai (kis worker ko kya
+ *   subtask), user plan pakka kare tabhi subtask jate hain, phir sab
+ *   jawab master ko wapas jaakar final jawab banta hai. Koi API key
+ *   ya bahari AI service nahi — master bhi ek Muse account hi hai.
+ *
  *
  * - Har employee ek Muse account hai. Pehla employee phone ke default
  *   WebView profile par hai, taaki step-1 wala login update ke baad bhi
@@ -69,19 +76,31 @@ class MainActivity : Activity() {
         var name: String,
         val profileName: String?, // null = default profile (pehla employee)
         var sessionId: String? = null,
-        var status: String = STATUS_UNKNOWN
+        var status: String = STATUS_UNKNOWN,
+        var role: String = ""
     )
 
-    private data class Job(val employeeId: String, val order: String, val probeOnly: Boolean)
+    // tag: direct / probe / master_plan / worker / master_final
+    private data class Job(
+        val employeeId: String, val order: String,
+        val probeOnly: Boolean, val tag: String = "direct"
+    )
 
     private val employees = mutableListOf<Employee>()
     private var selectedId: String? = null
+    private var masterId: String? = null
     private var defaultProfileUsed = false
 
     private lateinit var statusView: TextView
     private lateinit var listContainer: LinearLayout
     private lateinit var nameInput: EditText
     private lateinit var orderInput: EditText
+    private lateinit var roleInput: EditText
+    private lateinit var masterLabel: TextView
+    private lateinit var planContainer: LinearLayout
+    private lateinit var planView: TextView
+    private lateinit var fallbackButton: Button
+    private lateinit var stopButton: Button
     private lateinit var resultView: TextView
     private lateinit var resultScroll: ScrollView
     private val actionButtons = mutableListOf<Button>()
@@ -103,6 +122,16 @@ class MainActivity : Activity() {
     private var gatewayWebView: WebView? = null
     private var gatewayBundle: String? = null
     private val resultBlocks = LinkedHashMap<String, String>()
+    // Master flow ki haalat
+    private var flowStage = "none" // none / planning / working / finalizing
+    private var stopRequested = false
+    private var masterOrder = ""
+    private var pendingPlan: List<Pair<String, String>>? = null
+    private val workerReplies = LinkedHashMap<String, String>()
+    private var finalBlock = ""
+    private var finalReplyText = ""
+    private var lastOutcomeOk = false
+    private var lastOutcomeReply = ""
     private val handler = Handler(Looper.getMainLooper())
     private var watchdog: Runnable? = null
 
@@ -182,6 +211,7 @@ class MainActivity : Activity() {
         for (i in 0 until listContainer.childCount) {
             listContainer.getChildAt(i).isEnabled = enabled
         }
+        if (::stopButton.isInitialized) stopButton.isEnabled = busy
     }
 
     private fun row(vararg buttons: Button): LinearLayout =
@@ -214,7 +244,7 @@ class MainActivity : Activity() {
         root.addView(employeeScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        employeeRoot.addView(label("Muse4AI Mobile — Employee", 20f, Color.BLACK))
+        employeeRoot.addView(label("Muse4AI Mobile — Master + Employee", 20f, Color.BLACK))
         statusView = label("")
         employeeRoot.addView(statusView)
 
@@ -248,15 +278,52 @@ class MainActivity : Activity() {
             button("Employee hatao") { confirmRemove() }
         ))
 
+        masterLabel = label("", 16f, Color.BLACK)
+        employeeRoot.addView(masterLabel)
+        employeeRoot.addView(row(
+            button("Chune hue ko Master banao") { makeSelectedMaster() },
+            button("Role lagao") { setRoleSelected() }
+        ))
+        roleInput = EditText(this).apply {
+            hint = "Chune hue employee ka role, jese Scriptwriter (khali = role hatao)"
+            setSingleLine(true)
+        }
+        employeeRoot.addView(roleInput)
+
         orderInput = EditText(this).apply {
             hint = "Order likho, jese: aaj ka kaam batao"
             minLines = 2
         }
         employeeRoot.addView(orderInput)
         employeeRoot.addView(row(
+            button("Master ko order do") { startMasterOrder() },
+            button("Roko", track = false) { stopFlow() }.also { stopButton = it }
+        ))
+        employeeRoot.addView(row(
             button("Is employee ko bhejo") { sendToSelected() },
             button("Sabko bhejo") { sendToAll() }
         ))
+
+        // Plan preview: master ka plan yaha dikhta hai; user pakka kare
+        // tabhi subtask jate hain. Parse fail ho to fallback button dikhta hai.
+        planContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        planView = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.BLACK)
+            setPadding(0, dp(8), 0, dp(8))
+            setTextIsSelectable(true)
+        }
+        planContainer.addView(planView)
+        planContainer.addView(row(
+            button("Plan pakka, kaam baanto") { confirmPlan() },
+            button("Plan radd karo") { cancelPlan() }
+        ))
+        fallbackButton = button("Sabko wahi order bhejo") { fallbackSendAll() }
+        planContainer.addView(fallbackButton)
+        employeeRoot.addView(planContainer)
 
         resultView = TextView(this).apply {
             textSize = 16f
@@ -275,7 +342,10 @@ class MainActivity : Activity() {
         employeeRoot.addView(resultScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
         employeeRoot.addView(row(
-            button("Jawab copy karo") { copyResults() },
+            button("Final jawab copy karo") { copyFinal() },
+            button("Jawab copy karo") { copyResults() }
+        ))
+        employeeRoot.addView(row(
             button("Update check karo") { checkForUpdate(manual = true) }
         ))
 
@@ -329,6 +399,7 @@ class MainActivity : Activity() {
             )
             employees.add(first)
             selectedId = first.id
+            masterId = first.id
             defaultProfileUsed = true
             saveEmployees()
             return
@@ -342,7 +413,8 @@ class MainActivity : Activity() {
                     name = o.getString("name"),
                     profileName = if (o.isNull("profile")) null else o.optString("profile"),
                     sessionId = if (o.isNull("session")) null else o.optString("session"),
-                    status = o.optString("status", STATUS_UNKNOWN)
+                    status = o.optString("status", STATUS_UNKNOWN),
+                    role = o.optString("role", "")
                 ))
             }
         } catch (e: Exception) {
@@ -350,6 +422,11 @@ class MainActivity : Activity() {
         }
         selectedId = prefs.getString(KEY_SELECTED, null)
         if (selected() == null) selectedId = employees.firstOrNull()?.id
+        masterId = prefs.getString(KEY_MASTER, null)
+        if (employeeById(masterId) == null) {
+            masterId = (employees.firstOrNull { it.status == STATUS_LOGIN_HAI }
+                ?: employees.firstOrNull())?.id
+        }
     }
 
     private fun saveEmployees() {
@@ -361,11 +438,13 @@ class MainActivity : Activity() {
                 put("profile", emp.profileName ?: JSONObject.NULL)
                 put("session", emp.sessionId ?: JSONObject.NULL)
                 put("status", emp.status)
+                put("role", emp.role)
             })
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putString(KEY_EMPLOYEES, arr.toString())
             .putString(KEY_SELECTED, selectedId)
+            .putString(KEY_MASTER, masterId)
             .putBoolean(KEY_DEFAULT_USED, defaultProfileUsed)
             .apply()
     }
@@ -377,8 +456,10 @@ class MainActivity : Activity() {
             return
         }
         for (emp in employees) {
-            val marker = if (emp.id == selectedId) "▶ " else ""
-            val b = button(marker + emp.name + " — " + statusText(emp), track = false) {
+            val marker = (if (emp.id == selectedId) "▶ " else "") +
+                (if (emp.id == masterId) "★ MASTER " else "")
+            val rolePart = if (emp.role.isNotEmpty()) " (" + emp.role + ")" else ""
+            val b = button(marker + emp.name + rolePart + " — " + statusText(emp), track = false) {
                 selectedId = emp.id
                 saveEmployees()
                 refreshList()
@@ -389,7 +470,41 @@ class MainActivity : Activity() {
             listContainer.addView(b, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        val master = employeeById(masterId)
+        masterLabel.text = if (master == null) {
+            "Master: koi nahi chuna. Employee chuno aur \"Chune hue ko Master banao\" dabao."
+        } else {
+            "★ Master (boss): " + master.name +
+                (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
+                " — baaki sab worker hain."
+        }
         refreshActionStates()
+    }
+
+    private fun makeSelectedMaster() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        masterId = emp.id
+        saveEmployees()
+        refreshList()
+        statusView.text = emp.name + " ab Master (boss) hai. " +
+            if (emp.status == STATUS_LOGIN_HAI) "Order likh kar \"Master ko order do\" dabao."
+            else "Pehle uska sign-in pura karo, phir master ko order do."
+    }
+
+    private fun setRoleSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        emp.role = roleInput.text.toString().trim()
+        roleInput.text.clear()
+        saveEmployees()
+        refreshList()
+        statusView.text = if (emp.role.isEmpty()) emp.name + " ka role hat gaya."
+            else emp.name + " ka role lag gaya: " + emp.role
     }
 
     private fun addEmployee() {
@@ -447,6 +562,10 @@ class MainActivity : Activity() {
             statusView.text = "Naya naam upar wale dabbe me likho, phir \"Naam badlo\" dabao."
             return
         }
+        if (employees.any { it.id != emp.id && it.name.equals(name, ignoreCase = true) }) {
+            statusView.text = "Is naam ka employee pehle se hai. Dusra naam do."
+            return
+        }
         emp.name = name
         nameInput.text.clear()
         saveEmployees()
@@ -502,6 +621,10 @@ class MainActivity : Activity() {
         resultBlocks.remove(emp.id)
         renderResults()
         if (selectedId == emp.id) selectedId = employees.firstOrNull()?.id
+        if (masterId == emp.id) {
+            masterId = (employees.firstOrNull { it.status == STATUS_LOGIN_HAI }
+                ?: employees.firstOrNull())?.id
+        }
         saveEmployees()
         refreshList()
         statusView.text = emp.name + " hat gaya."
@@ -680,19 +803,37 @@ class MainActivity : Activity() {
         enqueue(targets.map { Job(it.id, order, probeOnly = false) })
     }
 
-    private fun enqueue(jobs: List<Job>) {
+    private fun enqueue(jobs: List<Job>): Boolean {
         if (busy || updateDownloading) {
             statusView.text = "Kaam chal raha hai, pehle woh pura hone do."
-            return
+            return false
         }
         if (signInWebView != null) closeSignIn()
+        stopRequested = false
         for (job in jobs) {
             val emp = employeeById(job.employeeId) ?: continue
             queue.add(job)
-            setBlock(emp.id, emp.name + " — line me hai...")
+            if (job.tag != "master_plan" && job.tag != "master_final") {
+                setBlock(emp.id, emp.name + " — line me hai...")
+            }
         }
+        if (queue.isEmpty()) return false
         refreshActionStates()
-        if (!busy) processNext()
+        processNext()
+        return true
+    }
+
+    // "Roko": line me khade kaam ruk jayenge. Jo order bhej diya gaya
+    // hai woh wapas nahi hoga — uska jawab aakar hi flow rukega.
+    private fun stopFlow() {
+        if (!busy) {
+            statusView.text = "Abhi kuch chal nahi raha hai."
+            return
+        }
+        stopRequested = true
+        queue.clear()
+        statusView.text = "Rok diya. Jo order bhej diya gaya tha woh wapas " +
+            "nahi hoga; uska jawab aate hi sab ruk jayega."
     }
 
     private fun processNext() {
@@ -700,8 +841,8 @@ class MainActivity : Activity() {
         if (job == null) {
             busy = false
             currentJob = null
-            statusView.text = "Sab ho gaya. Jawab neeche hai."
             refreshActionStates()
+            onQueueDrained()
             return
         }
         val emp = employeeById(job.employeeId)
@@ -785,6 +926,8 @@ class MainActivity : Activity() {
     private fun handleResult(employeeId: String, json: String) {
         val emp = employeeById(employeeId) ?: return
         val job = currentJob
+        lastOutcomeOk = false
+        lastOutcomeReply = ""
         try {
             val obj = JSONObject(json)
             if (obj.optBoolean("ok")) {
@@ -796,13 +939,26 @@ class MainActivity : Activity() {
                     val sid = obj.optString("sessionId")
                     if (sid.isNotEmpty()) emp.sessionId = sid
                     val note = obj.optString("note")
-                    finishCurrent(emp, emp.name + " ka jawab:\n\n" +
-                        obj.optString("reply") +
-                        if (note.isNotEmpty()) "\n\nNote: " + note else "")
+                    lastOutcomeOk = true
+                    lastOutcomeReply = obj.optString("reply")
+                    if (job?.tag == "worker") workerReplies[emp.id] = lastOutcomeReply
+                    val block = when (job?.tag) {
+                        "master_plan" -> "★ " + emp.name +
+                            " (Master) plan bana raha tha — plan neeche preview me hai."
+                        "master_final" -> "★ " + emp.name +
+                            " (Master) final jawab jod raha tha — final jawab sabse upar hai."
+                        else -> emp.name + " ka jawab:\n\n" + lastOutcomeReply +
+                            if (note.isNotEmpty()) "\n\nNote: " + note else ""
+                    }
+                    finishCurrent(emp, block)
                 }
             } else {
                 val step = obj.optString("step")
                 if (step == "probe") emp.status = STATUS_LOGIN_NAHI
+                if (job?.tag == "worker") {
+                    workerReplies[emp.id] = "FAIL (step: " + step + ") — " +
+                        obj.optString("message")
+                }
                 val statusPart = if (obj.has("status") && !obj.isNull("status")) {
                     "\nStatus: " + obj.optString("status")
                 } else ""
@@ -813,6 +969,7 @@ class MainActivity : Activity() {
                     if (job != null && !job.probeOnly) "" else "")
             }
         } catch (e: Exception) {
+            if (job?.tag == "worker") workerReplies[emp.id] = "FAIL — result samajh nahi aaya"
             finishCurrent(emp, emp.name + " — result samajh nahi aaya:\n" + json)
         }
     }
@@ -839,12 +996,282 @@ class MainActivity : Activity() {
     }
 
     private fun renderResults() {
-        resultView.text = if (resultBlocks.isEmpty()) {
+        val parts = mutableListOf<String>()
+        if (finalBlock.isNotEmpty()) parts.add(finalBlock)
+        parts.addAll(resultBlocks.values)
+        resultView.text = if (parts.isEmpty()) {
             "Jawab yaha aayega."
         } else {
-            resultBlocks.values.joinToString("\n\n———\n\n")
+            parts.joinToString("\n\n———\n\n")
         }
         resultScroll.post { resultScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+
+    // ---------- Master flow ----------
+
+    private fun workersOf(master: Employee): List<Employee> =
+        employees.filter { it.id != master.id && it.status != STATUS_LOGIN_NAHI }
+
+    private fun startMasterOrder() {
+        val order = orderInput.text.toString().trim()
+        if (order.isEmpty()) {
+            statusView.text = "Pehle bada order likho, phir \"Master ko order do\" dabao."
+            return
+        }
+        val master = employeeById(masterId) ?: run {
+            statusView.text = "Pehle kisi employee ko Master banao."
+            return
+        }
+        if (master.status == STATUS_LOGIN_NAHI) {
+            statusView.text = "Master " + master.name + " ka login nahi hai. " +
+                "Use chun kar sign-in pura karo, phir order do."
+            return
+        }
+        val workers = workersOf(master)
+        if (workers.isEmpty()) {
+            statusView.text = "Master ke alawa koi login wala worker nahi hai. " +
+                "Dusra employee jod kar uska sign-in karo, tab master kaam baantega."
+            return
+        }
+        masterOrder = order
+        pendingPlan = null
+        planContainer.visibility = View.GONE
+        finalBlock = ""
+        finalReplyText = ""
+        workerReplies.clear()
+        resultBlocks.clear()
+        renderResults()
+        val workerList = workers.joinToString("\n") {
+            "- " + it.name + if (it.role.isNotEmpty()) " (" + it.role + ")" else ""
+        }
+        val prompt = "Tum master (boss) ho. Neeche user ka bada order hai aur " +
+            "tumhare workers ki list hai. Kaam ko workers me baanto.\n\n" +
+            "USER KA ORDER:\n" + order + "\n\nWORKERS:\n" + workerList + "\n\n" +
+            "Sirf JSON do, uske alawa koi text, koi samjhaya hua hissa nahi. " +
+            "Format bilkul ye ho:\n" +
+            "{\"tasks\":[{\"employee\":\"WorkerKaNaam\",\"task\":\"usko diya gaya chhota saaf kaam\"}]}\n" +
+            "Niyam: employee ka naam upar wali list se bilkul waisa hi likho; " +
+            "har worker ko zyada se zyada ek task do; jisko kaam na mile use " +
+            "list me mat dalo; task chhota, saaf aur apne aap me pura ho; " +
+            "task usi bhasha me likho jis me order hai."
+        flowStage = "planning"
+        statusView.text = "Master " + master.name + " plan bana raha hai..."
+        if (!enqueue(listOf(Job(master.id, prompt, probeOnly = false, tag = "master_plan")))) {
+            flowStage = "none"
+        }
+    }
+
+    // Master ke jawab se plan nikalo: JSON code block ho ya raw, dono chalega.
+    private fun parsePlan(reply: String, master: Employee): List<Pair<String, String>>? {
+        val workers = workersOf(master)
+        val candidates = mutableListOf<String>()
+        val objStart = reply.indexOf('{')
+        val objEnd = reply.lastIndexOf('}')
+        if (objStart >= 0 && objEnd > objStart) candidates.add(reply.substring(objStart, objEnd + 1))
+        val arrStart = reply.indexOf('[')
+        val arrEnd = reply.lastIndexOf(']')
+        if (arrStart >= 0 && arrEnd > arrStart) candidates.add(reply.substring(arrStart, arrEnd + 1))
+        for (candidate in candidates) {
+            try {
+                val arr: JSONArray = if (candidate.trimStart().startsWith("[")) {
+                    JSONArray(candidate)
+                } else {
+                    JSONObject(candidate).optJSONArray("tasks") ?: continue
+                }
+                val plan = mutableListOf<Pair<String, String>>()
+                val used = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("employee").trim()
+                    val task = o.optString("task").trim()
+                    if (name.isEmpty() || task.isEmpty()) continue
+                    val worker = workers.firstOrNull {
+                        it.name.equals(name, ignoreCase = true)
+                    } ?: continue
+                    if (!used.add(worker.id)) continue
+                    plan.add(worker.id to task)
+                }
+                if (plan.isNotEmpty()) return plan
+            } catch (e: Exception) {
+                // Agla candidate try karo.
+            }
+        }
+        return null
+    }
+
+    private fun showPlanPreview(plan: List<Pair<String, String>>) {
+        pendingPlan = plan
+        val sb = StringBuilder("★ Master ka plan — kis ko kya kaam milega:\n")
+        for ((empId, task) in plan) {
+            val emp = employeeById(empId) ?: continue
+            sb.append("\n• ").append(emp.name)
+            if (emp.role.isNotEmpty()) sb.append(" (").append(emp.role).append(")")
+            sb.append(":\n").append(task).append("\n")
+        }
+        sb.append("\nPlan sahi lage to \"Plan pakka, kaam baanto\" dabao. " +
+            "Bina pakka kiye koi kaam nahi jayega.")
+        planView.text = sb.toString()
+        fallbackButton.visibility = View.GONE
+        planContainer.visibility = View.VISIBLE
+        statusView.text = "Plan taiyaar hai. Dekh kar pakka karo ya radd karo."
+    }
+
+    private fun showPlanFailed(master: Employee, rawReply: String) {
+        pendingPlan = null
+        planView.text = "Master " + master.name + " ka plan samajh nahi aaya " +
+            "(sahi JSON nahi mila), isliye koi kaam nahi baanta gaya.\n\n" +
+            "Master ne ye bheja tha:\n\n" + rawReply +
+            "\n\nChaho to \"Sabko wahi order bhejo\" dabao — wahi bada order " +
+            "sab workers ko jayega aur final jawab master jodega. Ya order " +
+            "badal kar dobara \"Master ko order do\" dabao."
+        fallbackButton.visibility = View.VISIBLE
+        planContainer.visibility = View.VISIBLE
+        statusView.text = "Plan samajh nahi aaya. Neeche wala fallback use karo ya dobara try karo."
+    }
+
+    private fun confirmPlan() {
+        val plan = pendingPlan ?: run {
+            statusView.text = "Pakka karne ke liye koi plan nahi hai."
+            return
+        }
+        pendingPlan = null
+        planContainer.visibility = View.GONE
+        workerReplies.clear()
+        flowStage = "working"
+        statusView.text = "Plan pakka. Kaam baanta ja raha hai..."
+        val jobs = plan.map { (empId, task) ->
+            Job(empId, task, probeOnly = false, tag = "worker")
+        }
+        if (!enqueue(jobs)) flowStage = "none"
+    }
+
+    private fun cancelPlan() {
+        pendingPlan = null
+        planContainer.visibility = View.GONE
+        flowStage = "none"
+        statusView.text = "Plan radd ho gaya. Koi kaam nahi bheja gaya."
+    }
+
+    private fun fallbackSendAll() {
+        val master = employeeById(masterId) ?: return
+        val workers = workersOf(master)
+        if (workers.isEmpty() || masterOrder.isEmpty()) {
+            statusView.text = "Worker ya order nahi mila. Dobara \"Master ko order do\" dabao."
+            return
+        }
+        planContainer.visibility = View.GONE
+        workerReplies.clear()
+        flowStage = "working"
+        statusView.text = "Wahi order sab workers ko bheja ja raha hai..."
+        val jobs = workers.map { Job(it.id, masterOrder, probeOnly = false, tag = "worker") }
+        if (!enqueue(jobs)) flowStage = "none"
+    }
+
+    private fun sendFinalToMaster() {
+        val master = employeeById(masterId) ?: run {
+            flowStage = "none"
+            statusView.text = "Master nahi mila, final jawab nahi juda. Worker jawab neeche hai."
+            return
+        }
+        val sb = StringBuilder()
+        sb.append("Tum master (boss) ho. User ka asal order ye tha:\n\n")
+        sb.append(masterOrder).append("\n\nWorkers ke jawab:\n")
+        for ((empId, reply) in workerReplies) {
+            val emp = employeeById(empId)
+            sb.append("\n--- ").append(emp?.name ?: "Worker")
+            if (emp != null && emp.role.isNotEmpty()) {
+                sb.append(" (").append(emp.role).append(")")
+            }
+            sb.append(" ---\n").append(reply).append("\n")
+        }
+        sb.append("\nAb final jawab ek saath saaf jod kar do, usi bhasha me " +
+            "jis me order tha. Jo worker fail hua ho uska kaam khud pura " +
+            "karne ki koshish karo ya saaf batao ki woh hissa nahi hua. " +
+            "Aakhir me chhota sa hisaab bhi do: kisne kya kiya.")
+        flowStage = "finalizing"
+        statusView.text = "Sab jawab aa gaye. Master " + master.name +
+            " final jawab jod raha hai..."
+        if (!enqueue(listOf(Job(master.id, sb.toString(), probeOnly = false, tag = "master_final")))) {
+            flowStage = "none"
+        }
+    }
+
+    // Queue khali hone par master flow ka agla kadam.
+    private fun onQueueDrained() {
+        when (flowStage) {
+            "planning" -> {
+                flowStage = "none"
+                val master = employeeById(masterId)
+                if (stopRequested) {
+                    statusView.text = "Rok diya gaya. Plan aage nahi badhega."
+                    return
+                }
+                if (master == null) {
+                    statusView.text = "Master nahi mila. Dobara try karo."
+                    return
+                }
+                if (!lastOutcomeOk) {
+                    statusView.text = "Master se plan nahi aaya. Upar wala error " +
+                        "dekho, sign-in/internet theek karke dobara \"Master ko order do\" dabao."
+                    return
+                }
+                val plan = parsePlan(lastOutcomeReply, master)
+                if (plan == null) showPlanFailed(master, lastOutcomeReply)
+                else showPlanPreview(plan)
+            }
+            "working" -> {
+                if (stopRequested) {
+                    flowStage = "none"
+                    statusView.text = "Rok diya gaya. Jo jawab aa chuke hain woh " +
+                        "neeche hain; final jawab nahi joda gaya."
+                    return
+                }
+                if (workerReplies.isEmpty()) {
+                    flowStage = "none"
+                    statusView.text = "Koi worker jawab nahi aaya. Dobara try karo."
+                    return
+                }
+                sendFinalToMaster()
+            }
+            "finalizing" -> {
+                flowStage = "none"
+                if (stopRequested) {
+                    statusView.text = "Rok diya gaya. Worker jawab neeche hain."
+                    return
+                }
+                if (lastOutcomeOk) {
+                    finalReplyText = lastOutcomeReply
+                    finalBlock = "★ MASTER KA FINAL JAWAB:\n\n" + lastOutcomeReply
+                    renderResults()
+                    statusView.text = "Ho gaya! Final jawab sabse upar hai, " +
+                        "neeche har worker ka jawab naam ke saath hai."
+                } else {
+                    finalBlock = "★ MASTER KA FINAL JAWAB nahi juda (master se " +
+                        "jawab nahi aaya). Neeche har worker ka jawab hai — " +
+                        "\"Jawab copy karo\" se sab copy kar lo."
+                    renderResults()
+                    statusView.text = "Final jawab nahi juda, par worker jawab neeche hai."
+                }
+            }
+            else -> {
+                statusView.text = if (stopRequested) {
+                    "Rok diya gaya. Jo jawab aa chuka hai woh neeche hai."
+                } else {
+                    "Sab ho gaya. Jawab neeche hai."
+                }
+            }
+        }
+    }
+
+    private fun copyFinal() {
+        if (finalReplyText.isBlank()) {
+            statusView.text = "Final jawab abhi nahi aaya. Pehle master ko order do."
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Master ka final jawab", finalReplyText))
+        statusView.text = "Final jawab copy ho gaya. Jaha chaho paste kar do."
     }
 
     private fun copyResults() {
@@ -1117,6 +1544,7 @@ class MainActivity : Activity() {
         private const val PREFS = "employees"
         private const val KEY_EMPLOYEES = "employees_v1"
         private const val KEY_SELECTED = "selected_id"
+        private const val KEY_MASTER = "master_id"
         private const val KEY_DEFAULT_USED = "default_profile_used"
         private const val STATUS_UNKNOWN = "unknown"
         private const val STATUS_LOGIN_HAI = "login_hai"

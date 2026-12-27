@@ -1,4 +1,4 @@
-# Muse4AI Mobile (step 2: employee wala + automatic update)
+# Muse4AI Mobile (step 3: master wala + employee + automatic update)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -36,8 +36,34 @@ Step 2 me employee layer hai:
   (`releases/latest/download/app-debug.apk`); release na mile to app
   saaf error deta hai, crash nahi hota.
 
-Master AI (khud soch kar kaam baantne wala) abhi nahi hai; woh agla
-step hai.
+## Step 3: Master wala
+
+- **Master chuno:** list se employee chuno → "Chune hue ko Master
+  banao". Master ke naam ke aage ★ MASTER dikhega. Baaki sab login
+  wale employee worker hain. Har employee ko role bhi de sakte ho
+  (jese Scriptwriter, Researcher): employee chuno, role wale dabbe me
+  likho, "Role lagao" dabao. Master aur role phone par save rehte hain.
+- **Master ko order do:** bada order likho → "Master ko order do".
+  App master ko order + workers ki list (naam + role) bhejta hai aur
+  master sirf JSON plan deta hai: kis worker ko kya chhota kaam.
+- **Plan preview:** plan screen par dikhta hai — kis ko kya kaam
+  milega. "Plan pakka, kaam baanto" dabane par hi subtask jate hain;
+  "Plan radd karo" se plan khatm, kuch nahi jata. Agar master ka plan
+  samajh na aaye (sahi JSON na mile), app master ka bheja hua text
+  dikha kar saaf batata hai aur "Sabko wahi order bhejo" wala fallback
+  deta hai.
+- **Kaam aur final jawab:** subtask ek-ek karke workers ko jate hain,
+  progress aur jawab naam ke saath dikhta hai; ek fail ho to baaki
+  chalte rehte hain. Sab jawab master ko wapas jate hain aur master
+  final jawab jod kar deta hai — final jawab sabse upar, neeche har
+  worker ka jawab. "Final jawab copy karo" se sirf final jawab copy
+  hota hai.
+- **Roko:** kaam chal raha ho to "Roko" dabane se line me khade kaam
+  ruk jate hain. Jo order bhej diya gaya woh wapas nahi hota; uska
+  jawab aakar flow rukta hai.
+- Purana direct mode ("Is employee ko bhejo" / "Sabko bhejo") waisa
+  hi hai. Master ke liye koi API key ya bahari AI service nahi hai —
+  master bhi ek signed-in Muse account hi hai.
 
 ## Kaise kaam karta hai
 
