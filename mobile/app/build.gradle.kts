@@ -1,6 +1,21 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+// Fixed debug key: GitHub Actions ka har runner apni nayi debug key banata
+// hai, isliye bina iske har naya APK purane ke upar install nahi hota aur
+// uninstall karne par login ud jata hai. Ye sirf test/debug key hai
+// (repo me base64 text ke roop me hai, kyunki snapshot push binary nahi
+// leta); asal release ke liye alag private key lagegi.
+val debugKeystoreFile = layout.buildDirectory.file("debug-keystore.p12").get().asFile
+val debugKeystoreB64 = file("debug-keystore.p12.b64")
+if (debugKeystoreB64.exists()) {
+    debugKeystoreFile.parentFile.mkdirs()
+    val encoded = debugKeystoreB64.readText().replace("\\s".toRegex(), "")
+    debugKeystoreFile.writeBytes(Base64.getDecoder().decode(encoded))
 }
 
 android {
@@ -11,8 +26,20 @@ android {
         applicationId = "com.muse4ai.mobiletest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1-test"
+        versionCode = 2
+        versionName = "0.2-employee"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            if (debugKeystoreFile.exists()) {
+                storeFile = debugKeystoreFile
+                storeType = "PKCS12"
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -28,4 +55,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    // Multi-profile WebView: har employee ka alag sign-in session.
+    implementation("androidx.webkit:webkit:1.12.1")
 }

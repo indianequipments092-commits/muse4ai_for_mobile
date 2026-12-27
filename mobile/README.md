@@ -1,15 +1,32 @@
-# Muse4AI Mobile Test (pehla chhota test)
+# Muse4AI Mobile (step 2: employee wala)
 
-Sirf itna test hota hai is app se:
+Phone par Muse4AI jaisa app, step by step ban raha hai.
+Step 1 (ek account, test message) phone par pass ho chuka hai.
+Step 2 me employee layer hai:
 
-1. App ke WebView me Muse ki apni site khulti hai, user khud sign-in karta hai.
-   App password kabhi nahi maangta, kabhi store nahi karta.
-2. "Test message bhejo" dabane par app ek test message
-   ("Hello, sirf test hai. Ek line me jawab do.") bhejta hai aur Muse ka
-   jawab screen par dikhata hai.
+- **Employee list:** naam dekar employee jodo (jese MH12, Scriptwriter),
+  tap karke chuno, naam badlo, hatao (pehle confirm puchega).
+- **Har employee ka alag sign-in:** pehla employee ("Pehla account")
+  phone ke default WebView profile par hai, taaki step-1 wala login
+  wahi rahe. Baaki har employee ka apna alag WebView profile hai
+  (androidx.webkit multi-profile) — cookies/session bilkul alag,
+  account mix nahi hote. Agar phone ka WebView multi-profile nahi
+  deta, app dusra employee jodne se saaf mana kar dega; WebView
+  update karna hoga.
+- **Sign-in:** employee chuno → "Sign-in karo" → neeche Muse khulega,
+  uske apne account se login karo, chat wala page aane par
+  "Sign-in ho gaya, wapas jao" dabao. Phir "Login check" se pakka kar lo.
+  App password kabhi nahi maangta, kabhi store nahi karta.
+- **Order bhejna:** order likho → "Is employee ko bhejo" sirf chune hue
+  ko, "Sabko bhejo" sab login wale employee ko ek-ek karke. Har ek ka
+  progress aur jawab naam ke saath dikhta hai. Ek fail ho to baaki
+  rukte nahi. Agla order usi chat me jata hai; "Nayi chat" dabane par
+  nayi chat shuru hogi.
+- Order bhejne wala WebView chhupa rehta hai, robots wala lamba text
+  ab screen par nahi dikhta.
 
-Master AI / bahut saare employee account abhi nahi hain. Ye test pass ho,
-tab woh hissa banega.
+Master AI (khud soch kar kaam baantne wala) abhi nahi hai; woh agla
+step hai.
 
 ## Kaise kaam karta hai
 
@@ -22,25 +39,38 @@ aur `/chat/history` se jawab padhta hai.
 
 Mobile app wahi code reuse karta hai: GitHub Actions build ke time
 `desktop/src/page/gatewayPage.ts` ko esbuild se bundle karke
-`app/src/main/assets/gateway.js` banata hai, aur app use WebView ke andar
-usi robots.txt page par chalata hai. Isliye `gateway.js` repo me nahi hai —
-woh har build me desktop code se taaza banta hai.
+`app/src/main/assets/gateway.js` banata hai, aur app use har employee ke
+profile wale chhupe WebView ke andar usi robots.txt page par chalata hai.
+Isliye `gateway.js` repo me nahi hai — woh har build me desktop code se
+taaza banta hai.
 
-Session/cookies sirf phone ke WebView me rehte hain. Code, log ya GitHub me
-koi password, cookie ya token nahi jata.
+Session/cookies sirf phone ke WebView profiles me rehte hain. Code, log
+ya GitHub me koi password, cookie ya token nahi jata. Employee ke naam
+aur chat session id phone ke andar hi save hote hain.
 
-## APK kahan se milega
+## APK kahan se milega, update kaise hoga
 
-GitHub par repo ke **Actions** tab me "Build mobile APK" run kholo, neeche
-**Artifacts** me `muse4ai-mobile-test-apk` download karo, zip kholo, andar
-`app-debug.apk` phone me install karo. PC ki zaroorat nahi.
+GitHub par repo ke **Actions** tab me "Build mobile APK" ka sabse naya
+green run kholo, neeche **Artifacts** me `muse4ai-mobile-test-apk`
+download karo, zip kholo, andar `app-debug.apk` phone me install karo.
+PC ki zaroorat nahi.
+
+Signing ki sachai: GitHub Actions ka har runner apni nayi debug key
+banata hai, isliye step-1 wala APK aur step-2 wala APK alag key se sign
+hain. **Step-2 pehli baar lagate time purana app uninstall karna pad
+sakta hai, aur tab login dobara karna hoga.** Uske baad ke updates ke
+liye app me ek fixed debug key jod di hai (`app/debug-keystore.p12.b64`,
+sirf test ke liye hai, asal release key nahi), taaki aage ke APK purane
+ke upar install ho jayein aur login na ude.
 
 ## Dhyaan rakhna
 
-- Sirf apna account use karo, test ke liye alag account behtar hai.
+- Sirf apne account use karo.
 - Gateway handshake ko WebCrypto X25519 chahiye, jo naye Android WebView
   (Chrome 133+) me milta hai. Purane WebView par connect fail hoga aur app
   wajah screen par dikhayega.
+- Multi-profile ke liye bhi naya WebView chahiye. Na ho to app dusra
+  employee nahi jodega aur wajah saaf batayega.
 - Muse ki site WebView me sign-in roke to app bypass nahi karega; jo error
   aaye wohi screen par dikhega.
 - Ye Muse ki private, bina-document wali service hai; Muse use badle to

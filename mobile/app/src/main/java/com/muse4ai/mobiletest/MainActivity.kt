@@ -1,8 +1,12 @@
 package com.muse4ai.mobiletest
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -12,214 +16,782 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.ArrayDeque
+import java.util.UUID
 
 /**
- * Pehla mobile test (sirf itna):
- * 1. User WebView me Muse ki apni site par khud sign-in karta hai.
- *    App password kabhi nahi maangta, kabhi store nahi karta.
- * 2. "Test message bhejo" dabane par app https://muse.ai/robots.txt
- *    (desktop app wali halki same-origin page) kholta hai, usme desktop
- *    ka hi gateway bundle (assets/gateway.js, CI me desktop/src/page se
- *    banta hai) chalata hai, ek test message bhejta hai aur Muse ka
- *    jawab screen par dikhata hai.
- * Session/cookies sirf phone ke WebView me rehte hain.
+ * Step 2: employee layer.
+ *
+ * - Har employee ek Muse account hai. Pehla employee phone ke default
+ *   WebView profile par hai, taaki step-1 wala login update ke baad bhi
+ *   wahi rahe. Baaki har employee ka apna alag WebView profile hai
+ *   (androidx.webkit multi-profile): cookies/storage bilkul alag,
+ *   account mix nahi hote.
+ * - Sign-in sirf dikhne wale WebView me hota hai, user khud Muse ki
+ *   site par karta hai. App password kabhi nahi maangta, kabhi store
+ *   nahi karta.
+ * - Order bhejna step-1 wala hi tarika hai: chhupa hua (invisible)
+ *   WebView https://muse.ai/robots.txt kholta hai, desktop ka gateway
+ *   bundle chalata hai, message bhejta hai, jawab laata hai. Woh lamba
+ *   robots wala text ab screen par nahi dikhta.
+ * - "Sabko bhejo" ek-ek karke bhejta hai. Ek employee fail ho to baaki
+ *   rukte nahi.
  */
 class MainActivity : Activity() {
 
-    private lateinit var webView: WebView
-    private lateinit var statusView: TextView
-    private lateinit var resultView: TextView
-    private var pendingTest = false
+    private data class Employee(
+        val id: String,
+        var name: String,
+        val profileName: String?, // null = default profile (pehla employee)
+        var sessionId: String? = null,
+        var status: String = STATUS_UNKNOWN
+    )
 
-    inner class Bridge {
+    private data class Job(val employeeId: String, val order: String, val probeOnly: Boolean)
+
+    private val employees = mutableListOf<Employee>()
+    private var selectedId: String? = null
+    private var defaultProfileUsed = false
+
+    private lateinit var statusView: TextView
+    private lateinit var listContainer: LinearLayout
+    private lateinit var nameInput: EditText
+    private lateinit var orderInput: EditText
+    private lateinit var resultView: TextView
+    private lateinit var signInContainer: LinearLayout
+    private lateinit var hiddenHolder: FrameLayout
+    private var signInWebView: WebView? = null
+    private var signInEmployeeId: String? = null
+
+    private val queue = ArrayDeque<Job>()
+    private var busy = false
+    private var currentJob: Job? = null
+    private var currentToken = 0
+    private var gatewayWebView: WebView? = null
+    private var gatewayBundle: String? = null
+    private val resultBlocks = LinkedHashMap<String, String>()
+    private val handler = Handler(Looper.getMainLooper())
+    private var watchdog: Runnable? = null
+
+    private val multiProfileSupported: Boolean by lazy {
+        try {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    inner class Bridge(private val employeeId: String, private val token: Int) {
         @JavascriptInterface
         fun onProgress(message: String) {
-            runOnUiThread { statusView.text = message }
+            runOnUiThread {
+                if (token != currentToken) return@runOnUiThread
+                val emp = employeeById(employeeId) ?: return@runOnUiThread
+                statusView.text = emp.name + ": " + message
+                setBlock(employeeId, emp.name + " — " + message)
+            }
         }
 
         @JavascriptInterface
         fun onResult(json: String) {
-            runOnUiThread { showResult(json) }
+            runOnUiThread {
+                if (token != currentToken) return@runOnUiThread
+                handleResult(employeeId, json)
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        loadEmployees()
+        buildUi()
+        refreshList()
+        statusView.text = when {
+            employees.size == 1 && employees[0].profileName == null ->
+                "Pehla employee taiyaar hai — step-1 wala login isi me hai.\n" +
+                    "Order likho aur \"Is employee ko bhejo\" dabao, ya naya employee jodo."
+            else -> "Employee chuno, sign-in karo, phir order bhejo."
+        }
+        if (!multiProfileSupported) {
+            statusView.text = statusView.text.toString() +
+                "\nDhyaan do: is phone ka WebView alag-alag profile nahi deta, " +
+                "isliye dusra employee nahi judega. WebView update karke dekho."
+        }
+    }
 
+    // ---------- UI ----------
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun label(text: String, size: Float = 15f, color: Int = Color.DKGRAY): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+
+    private fun button(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            setOnClickListener { onClick() }
+        }
+
+    private fun row(vararg buttons: Button): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (b in buttons) {
+                addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+
+    private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
-        val title = TextView(this).apply {
-            text = "Muse4AI Mobile Test"
-            textSize = 20f
-            setTextColor(Color.BLACK)
-        }
-        statusView = TextView(this).apply {
-            text = "Step 1: neeche Muse khulega, apne account me sign-in karo.\n" +
-                "Step 2: sign-in ho jaye to \"Test message bhejo\" dabao."
-            textSize = 15f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, 12, 0, 12)
-        }
+        root.addView(label("Muse4AI Mobile — Employee", 20f, Color.BLACK))
+        statusView = label("")
+        root.addView(statusView)
 
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        root.addView(label("Employee list (tap karke chuno):"))
+        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val listScroll = ScrollView(this).apply { addView(listContainer) }
+        root.addView(listScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
+
+        nameInput = EditText(this).apply {
+            hint = "Naye employee ka naam, jese MH12"
+            setSingleLine(true)
         }
-        val signInButton = Button(this).apply {
-            text = "Sign-in page"
-            setOnClickListener {
-                pendingTest = false
-                statusView.text = "Muse khul raha hai, sign-in karo."
-                webView.loadUrl(MUSE_HOME)
-            }
+        root.addView(nameInput)
+        root.addView(row(
+            button("Employee jodo") { addEmployee() },
+            button("Naam badlo") { renameSelected() }
+        ))
+        root.addView(row(
+            button("Sign-in karo") { openSignIn() },
+            button("Login check") { queueProbe() }
+        ))
+        root.addView(row(
+            button("Nayi chat") { resetChat() },
+            button("Employee hatao") { confirmRemove() }
+        ))
+
+        orderInput = EditText(this).apply {
+            hint = "Order likho, jese: aaj ka kaam batao"
+            minLines = 2
         }
-        val testButton = Button(this).apply {
-            text = "Test message bhejo"
-            setOnClickListener {
-                pendingTest = true
-                resultView.text = ""
-                statusView.text = "Test shuru ho raha hai..."
-                webView.loadUrl(GATEWAY_PAGE)
-            }
-        }
-        buttons.addView(
-            signInButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        buttons.addView(
-            testButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
+        root.addView(orderInput)
+        root.addView(row(
+            button("Is employee ko bhejo") { sendToSelected() },
+            button("Sabko bhejo") { sendToAll() }
+        ))
 
         resultView = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.BLACK)
-            setPadding(0, 16, 0, 16)
+            setPadding(0, dp(8), 0, dp(8))
             setTextIsSelectable(true)
+            text = "Jawab yaha aayega."
         }
-        val resultScroll = ScrollView(this).apply {
-            addView(resultView)
+        val resultScroll = ScrollView(this).apply { addView(resultView) }
+        root.addView(resultScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        signInContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
+        signInContainer.addView(button("Sign-in ho gaya, wapas jao") { closeSignIn() })
+        root.addView(signInContainer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
 
-        webView = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.databaseEnabled = true
-            settings.loadsImagesAutomatically = true
-            webChromeClient = WebChromeClient()
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    CookieManager.getInstance().flush()
-                    if (pendingTest && url.startsWith(GATEWAY_PAGE)) {
-                        pendingTest = false
-                        runGatewayTest()
-                    }
-                }
+        // Gateway wala WebView hamesha chhupa rahega: robots wala lamba
+        // text screen par kabhi nahi dikhega.
+        hiddenHolder = FrameLayout(this).apply { visibility = View.INVISIBLE }
+        root.addView(hiddenHolder, LinearLayout.LayoutParams(dp(2), dp(2)))
 
-                override fun onReceivedError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    error: WebResourceError
-                ) {
-                    if (request.isForMainFrame) {
-                        statusView.text =
-                            "Page load nahi hua: ${error.description} (code ${error.errorCode})"
-                    }
+        setContentView(root)
+    }
+
+    // ---------- Employee data ----------
+
+    private fun employeeById(id: String?): Employee? = employees.firstOrNull { it.id == id }
+    private fun selected(): Employee? = employeeById(selectedId)
+
+    private fun statusText(emp: Employee): String = when (emp.status) {
+        STATUS_LOGIN_HAI -> "login hai"
+        STATUS_LOGIN_NAHI -> "login nahi hai"
+        else -> "login check nahi hua"
+    }
+
+    private fun loadEmployees() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        defaultProfileUsed = prefs.getBoolean(KEY_DEFAULT_USED, false)
+        val raw = prefs.getString(KEY_EMPLOYEES, null)
+        if (raw == null) {
+            // Step-2 pehli baar khula: step-1 wala login default profile
+            // me hai, isliye pehla employee wahi profile use karega.
+            val first = Employee(
+                id = UUID.randomUUID().toString(),
+                name = "Pehla account",
+                profileName = null
+            )
+            employees.add(first)
+            selectedId = first.id
+            defaultProfileUsed = true
+            saveEmployees()
+            return
+        }
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                employees.add(Employee(
+                    id = o.getString("id"),
+                    name = o.getString("name"),
+                    profileName = if (o.isNull("profile")) null else o.optString("profile"),
+                    sessionId = if (o.isNull("session")) null else o.optString("session"),
+                    status = o.optString("status", STATUS_UNKNOWN)
+                ))
+            }
+        } catch (e: Exception) {
+            employees.clear()
+        }
+        selectedId = prefs.getString(KEY_SELECTED, null)
+        if (selected() == null) selectedId = employees.firstOrNull()?.id
+    }
+
+    private fun saveEmployees() {
+        val arr = JSONArray()
+        for (emp in employees) {
+            arr.put(JSONObject().apply {
+                put("id", emp.id)
+                put("name", emp.name)
+                put("profile", emp.profileName ?: JSONObject.NULL)
+                put("session", emp.sessionId ?: JSONObject.NULL)
+                put("status", emp.status)
+            })
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_EMPLOYEES, arr.toString())
+            .putString(KEY_SELECTED, selectedId)
+            .putBoolean(KEY_DEFAULT_USED, defaultProfileUsed)
+            .apply()
+    }
+
+    private fun refreshList() {
+        listContainer.removeAllViews()
+        if (employees.isEmpty()) {
+            listContainer.addView(label("Koi employee nahi hai. Naam likh kar jodo."))
+            return
+        }
+        for (emp in employees) {
+            val marker = if (emp.id == selectedId) "▶ " else ""
+            val b = button(marker + emp.name + " — " + statusText(emp)) {
+                selectedId = emp.id
+                saveEmployees()
+                refreshList()
+                statusView.text = emp.name + " chuna gaya. " +
+                    if (emp.status == STATUS_LOGIN_HAI) "Order bhejo."
+                    else "Pehle sign-in karo, phir order bhejo."
+            }
+            listContainer.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun addEmployee() {
+        val name = nameInput.text.toString().trim()
+        if (name.isEmpty()) {
+            statusView.text = "Pehle employee ka naam likho, jese MH12."
+            return
+        }
+        if (employees.any { it.name.equals(name, ignoreCase = true) }) {
+            statusView.text = "Is naam ka employee pehle se hai. Dusra naam do."
+            return
+        }
+        val emp: Employee
+        if (!defaultProfileUsed) {
+            emp = Employee(UUID.randomUUID().toString(), name, null)
+            defaultProfileUsed = true
+        } else {
+            if (!multiProfileSupported) {
+                AlertDialog.Builder(this)
+                    .setTitle("Dusra employee nahi judega")
+                    .setMessage(
+                        "Is phone ka WebView alag-alag profile nahi deta, isliye " +
+                            "dusra account alag rakhna mumkin nahi hai. Account mix " +
+                            "karne ke bajaye app yahi ruk raha hai. Play Store se " +
+                            "Android System WebView update karke phir try karo.")
+                    .setPositiveButton("Samajh gaya", null)
+                    .show()
+                return
+            }
+            val profileName = "emp_" + UUID.randomUUID().toString().replace("-", "")
+            try {
+                ProfileStore.getInstance().getOrCreateProfile(profileName)
+            } catch (e: Exception) {
+                statusView.text = "Profile nahi bana: " + (e.message ?: e.toString())
+                return
+            }
+            emp = Employee(UUID.randomUUID().toString(), name, profileName)
+        }
+        employees.add(emp)
+        selectedId = emp.id
+        nameInput.text.clear()
+        saveEmployees()
+        refreshList()
+        statusView.text = emp.name + " jud gaya. Ab \"Sign-in karo\" dabao aur " +
+            "uske apne Muse account se login karo."
+    }
+
+    private fun renameSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        val name = nameInput.text.toString().trim()
+        if (name.isEmpty()) {
+            statusView.text = "Naya naam upar wale dabbe me likho, phir \"Naam badlo\" dabao."
+            return
+        }
+        emp.name = name
+        nameInput.text.clear()
+        saveEmployees()
+        refreshList()
+        statusView.text = "Naam badal gaya: " + name
+    }
+
+    private fun resetChat() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        emp.sessionId = null
+        saveEmployees()
+        statusView.text = emp.name + " ki nayi chat shuru hogi agle order se."
+    }
+
+    private fun confirmRemove() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        if (busy && currentJob?.employeeId == emp.id) {
+            statusView.text = emp.name + " ko order ja raha hai, pehle woh pura hone do."
+            return
+        }
+        val warning = if (emp.profileName == null) {
+            "\n\nYe pehla (purane login wala) employee hai. Hatane par woh login " +
+                "is list se gayab ho jayega."
+        } else {
+            "\n\nUska sign-in session bhi phone se hat jayega."
+        }
+        AlertDialog.Builder(this)
+            .setTitle(emp.name + " hata dein?")
+            .setMessage("Employee list se hat jayega." + warning)
+            .setPositiveButton("Haan, hatao") { _, _ -> removeEmployee(emp) }
+            .setNegativeButton("Nahi", null)
+            .show()
+    }
+
+    private fun removeEmployee(emp: Employee) {
+        if (signInEmployeeId == emp.id) closeSignIn()
+        val profileName = emp.profileName
+        if (profileName != null && multiProfileSupported) {
+            try {
+                ProfileStore.getInstance().deleteProfile(profileName)
+            } catch (e: Exception) {
+                // Profile delete na ho to bhi list se hata do; session
+                // dobara use nahi hoga kyunki profile naam naya banta hai.
+            }
+        }
+        employees.remove(emp)
+        resultBlocks.remove(emp.id)
+        renderResults()
+        if (selectedId == emp.id) selectedId = employees.firstOrNull()?.id
+        saveEmployees()
+        refreshList()
+        statusView.text = emp.name + " hat gaya."
+    }
+
+    // ---------- WebView banana (profile ke saath) ----------
+
+    /**
+     * WebView bana kar pehle container me lagata hai, phir employee ka
+     * profile set karta hai (docs: profile sabse pehle set karo), phir
+     * baaki settings. profileName null = default profile, setProfile
+     * bilkul nahi bulaya jata taaki step-1 wala login wahi rahe.
+     */
+    private fun createWebView(emp: Employee, parent: ViewGroup): WebView? {
+        val webView = WebView(this)
+        if (parent is FrameLayout) {
+            parent.addView(webView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        } else {
+            parent.addView(webView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        val profileName = emp.profileName
+        if (profileName != null) {
+            if (!multiProfileSupported) {
+                parent.removeView(webView)
+                webView.destroy()
+                return null
+            }
+            try {
+                ProfileStore.getInstance().getOrCreateProfile(profileName)
+                WebViewCompat.setProfile(webView, profileName)
+            } catch (e: Exception) {
+                parent.removeView(webView)
+                webView.destroy()
+                return null
+            }
+        }
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.settings.databaseEnabled = true
+        webView.settings.loadsImagesAutomatically = true
+        webView.webChromeClient = WebChromeClient()
+        val cookieManager = cookieManagerFor(emp)
+        cookieManager.setAcceptCookie(true)
+        try {
+            cookieManager.setAcceptThirdPartyCookies(webView, true)
+        } catch (e: Exception) {
+            // Kuch WebView par ye mana ho sakta hai; sign-in phir bhi try hoga.
+        }
+        return webView
+    }
+
+    private fun cookieManagerFor(emp: Employee): CookieManager {
+        val profileName = emp.profileName
+        if (profileName != null && multiProfileSupported) {
+            try {
+                val profile = ProfileStore.getInstance().getProfile(profileName)
+                if (profile != null) return profile.cookieManager
+            } catch (e: Exception) {
+                // Neeche default par gir jayega; sirf flush ke liye hai.
+            }
+        }
+        return CookieManager.getInstance()
+    }
+
+    private fun flushCookies(emp: Employee?) {
+        try {
+            if (emp == null) CookieManager.getInstance().flush()
+            else cookieManagerFor(emp).flush()
+        } catch (e: Exception) {
+            // Flush fail ho to bhi aage badho.
+        }
+    }
+
+    // ---------- Sign-in (dikhne wala WebView) ----------
+
+    private fun openSignIn() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        if (busy) {
+            statusView.text = "Order ja raha hai, pehle woh pura hone do."
+            return
+        }
+        closeSignIn(destroyOnly = true)
+        val webView = createWebView(emp, signInContainer)
+        if (webView == null) {
+            statusView.text = emp.name + " ka alag profile is phone par nahi ban raha. " +
+                "WebView update karke dekho."
+            return
+        }
+        signInWebView = webView
+        signInEmployeeId = emp.id
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                flushCookies(emp)
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                if (request.isForMainFrame) {
+                    statusView.text = "Page load nahi hua: " +
+                        error.description + " (code " + error.errorCode + ")"
                 }
             }
-            addJavascriptInterface(Bridge(), "AndroidBridge")
         }
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-
-        root.addView(title)
-        root.addView(statusView)
-        root.addView(buttons)
-        root.addView(
-            resultScroll,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        )
-        root.addView(
-            webView,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f
-            )
-        )
-        setContentView(root)
-
+        signInContainer.visibility = View.VISIBLE
+        statusView.text = emp.name + " ka sign-in: neeche Muse khulega. " +
+            "Uske apne account se login karo, chat wala page aane par " +
+            "\"Sign-in ho gaya, wapas jao\" dabao."
         webView.loadUrl(MUSE_HOME)
     }
 
-    private fun runGatewayTest() {
-        val bundle = try {
-            assets.open("gateway.js").bufferedReader().use { it.readText() }
-        } catch (e: Exception) {
-            statusView.text = "Test ruk gaya."
-            resultView.text = "gateway.js app ke andar nahi mila. " +
-                "Ye file GitHub Actions build ke time desktop code se banti hai; " +
-                "APK wahi se download karke install karo."
-            return
+    private fun closeSignIn(destroyOnly: Boolean = false) {
+        val emp = employeeById(signInEmployeeId)
+        flushCookies(emp)
+        signInWebView?.let {
+            signInContainer.removeView(it)
+            it.destroy()
         }
-        statusView.text = "Gateway load ho raha hai..."
-        webView.evaluateJavascript(bundle) {
-            webView.evaluateJavascript(TEST_SCRIPT, null)
+        signInWebView = null
+        signInEmployeeId = null
+        signInContainer.visibility = View.GONE
+        if (!destroyOnly && emp != null) {
+            statusView.text = emp.name + " ka sign-in band. \"Login check\" dabakar " +
+                "pakka kar lo, phir order bhejo."
         }
     }
 
-    private fun showResult(json: String) {
+    // ---------- Order bhejna (chhupa hua gateway WebView) ----------
+
+    private fun queueProbe() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        enqueue(listOf(Job(emp.id, "", probeOnly = true)))
+    }
+
+    private fun sendToSelected() {
+        val emp = selected() ?: run {
+            statusView.text = "Pehle list se employee chuno."
+            return
+        }
+        val order = orderInput.text.toString().trim()
+        if (order.isEmpty()) {
+            statusView.text = "Pehle order likho."
+            return
+        }
+        enqueue(listOf(Job(emp.id, order, probeOnly = false)))
+    }
+
+    private fun sendToAll() {
+        val order = orderInput.text.toString().trim()
+        if (order.isEmpty()) {
+            statusView.text = "Pehle order likho."
+            return
+        }
+        val targets = employees.filter { it.status != STATUS_LOGIN_NAHI }
+        val skipped = employees.size - targets.size
+        if (targets.isEmpty()) {
+            statusView.text = "Koi employee login wala nahi hai. Pehle sign-in karo."
+            return
+        }
+        if (skipped > 0) {
+            statusView.text = skipped.toString() +
+                " employee login bina chhod diye, baaki ko bhej raha hu."
+        }
+        enqueue(targets.map { Job(it.id, order, probeOnly = false) })
+    }
+
+    private fun enqueue(jobs: List<Job>) {
+        if (signInContainer.visibility == View.VISIBLE) closeSignIn()
+        for (job in jobs) {
+            val emp = employeeById(job.employeeId) ?: continue
+            queue.add(job)
+            setBlock(emp.id, emp.name + " — line me hai...")
+        }
+        if (!busy) processNext()
+    }
+
+    private fun processNext() {
+        val job = queue.poll()
+        if (job == null) {
+            busy = false
+            currentJob = null
+            statusView.text = "Sab ho gaya. Jawab neeche hai."
+            return
+        }
+        val emp = employeeById(job.employeeId)
+        if (emp == null) {
+            processNext()
+            return
+        }
+        busy = true
+        currentJob = job
+        currentToken++
+        val token = currentToken
+        statusView.text = emp.name + ": shuru ho raha hai..."
+        setBlock(emp.id, emp.name + " — shuru ho raha hai...")
+
+        val webView = createWebView(emp, hiddenHolder)
+        if (webView == null) {
+            emp.status = STATUS_UNKNOWN
+            saveEmployees()
+            refreshList()
+            setBlock(emp.id, emp.name + " — FAIL\nIs phone par alag profile " +
+                "nahi ban raha. WebView update karke dekho.")
+            processNext()
+            return
+        }
+        gatewayWebView = webView
+        webView.addJavascriptInterface(Bridge(emp.id, token), "AndroidBridge")
+        var injected = false
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                flushCookies(emp)
+                if (!injected && token == currentToken && url.startsWith(GATEWAY_PAGE)) {
+                    injected = true
+                    injectGateway(emp, job, token)
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                if (request.isForMainFrame && token == currentToken) {
+                    finishCurrent(emp, emp.name + " — FAIL\nPage load nahi hua: " +
+                        error.description + " (code " + error.errorCode + ")")
+                }
+            }
+        }
+        watchdog?.let { handler.removeCallbacks(it) }
+        val wd = Runnable {
+            if (token == currentToken) {
+                finishCurrent(emp, emp.name + " — FAIL\n4 minute me jawab nahi aaya. " +
+                    "Internet check karke dobara bhejo.")
+            }
+        }
+        watchdog = wd
+        handler.postDelayed(wd, 4 * 60 * 1000L)
+        webView.loadUrl(GATEWAY_PAGE)
+    }
+
+    private fun injectGateway(emp: Employee, job: Job, token: Int) {
+        val bundle = gatewayBundle ?: try {
+            assets.open("gateway.js").bufferedReader().use { it.readText() }
+                .also { gatewayBundle = it }
+        } catch (e: Exception) {
+            finishCurrent(emp, emp.name + " — FAIL\ngateway.js app ke andar nahi mila. " +
+                "APK GitHub Actions se download karke install karo.")
+            return
+        }
+        val webView = gatewayWebView ?: return
+        statusView.text = emp.name + ": gateway load ho raha hai..."
+        val script = ORDER_SCRIPT
+            .replace("%ORDER%", JSONObject.quote(job.order))
+            .replace("%SESSION%", JSONObject.quote(emp.sessionId ?: ""))
+            .replace("%MODE%", JSONObject.quote(if (job.probeOnly) "probe" else "send"))
+        webView.evaluateJavascript(bundle) {
+            if (token == currentToken) webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun handleResult(employeeId: String, json: String) {
+        val emp = employeeById(employeeId) ?: return
+        val job = currentJob
         try {
             val obj = JSONObject(json)
             if (obj.optBoolean("ok")) {
-                statusView.text = "Test pass — Muse ka jawab aa gaya."
-                val note = obj.optString("note")
-                resultView.text = "Muse ka jawab:\n\n" + obj.optString("reply") +
-                    if (note.isNotEmpty()) "\n\nNote: $note" else ""
-            } else {
-                statusView.text = "Test fail — neeche wajah hai, screenshot bhej dena."
-                resultView.text = buildString {
-                    append("Step: ").append(obj.optString("step")).append('\n')
-                    if (obj.has("status") && !obj.isNull("status")) {
-                        append("Status: ").append(obj.optString("status")).append('\n')
-                    }
-                    append("Wajah: ").append(obj.optString("message"))
-                    append(
-                        "\n\nAgar wajah sign-in ki hai, to pehle \"Sign-in page\" " +
-                            "par sign-in pura karo, phir test dabao."
-                    )
+                emp.status = STATUS_LOGIN_HAI
+                if (obj.optBoolean("probeOnly")) {
+                    finishCurrent(emp, emp.name + " — login hai ✓\n" +
+                        "Ab order bhej sakte ho.")
+                } else {
+                    val sid = obj.optString("sessionId")
+                    if (sid.isNotEmpty()) emp.sessionId = sid
+                    val note = obj.optString("note")
+                    finishCurrent(emp, emp.name + " ka jawab:\n\n" +
+                        obj.optString("reply") +
+                        if (note.isNotEmpty()) "\n\nNote: " + note else "")
                 }
+            } else {
+                val step = obj.optString("step")
+                if (step == "probe") emp.status = STATUS_LOGIN_NAHI
+                val statusPart = if (obj.has("status") && !obj.isNull("status")) {
+                    "\nStatus: " + obj.optString("status")
+                } else ""
+                finishCurrent(emp, emp.name + " — FAIL\nStep: " + step + statusPart +
+                    "\nWajah: " + obj.optString("message") +
+                    "\n\nAgar wajah sign-in ki hai, to is employee ko chun kar " +
+                    "\"Sign-in karo\" se login pura karo, phir dobara bhejo." +
+                    if (job != null && !job.probeOnly) "" else "")
             }
         } catch (e: Exception) {
-            statusView.text = "Test ka result samajh nahi aaya."
-            resultView.text = json
+            finishCurrent(emp, emp.name + " — result samajh nahi aaya:\n" + json)
+        }
+    }
+
+    private fun finishCurrent(emp: Employee, blockText: String) {
+        watchdog?.let { handler.removeCallbacks(it) }
+        watchdog = null
+        currentToken++ // purane callbacks ab ignore honge
+        gatewayWebView?.let {
+            hiddenHolder.removeView(it)
+            it.destroy()
+        }
+        gatewayWebView = null
+        currentJob = null
+        setBlock(emp.id, blockText)
+        saveEmployees()
+        refreshList()
+        processNext()
+    }
+
+    private fun setBlock(employeeId: String, text: String) {
+        resultBlocks[employeeId] = text
+        renderResults()
+    }
+
+    private fun renderResults() {
+        resultView.text = if (resultBlocks.isEmpty()) {
+            "Jawab yaha aayega."
+        } else {
+            resultBlocks.values.joinToString("\n\n———\n\n")
         }
     }
 
     override fun onPause() {
-        CookieManager.getInstance().flush()
+        flushCookies(null)
         super.onPause()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        val webView = signInWebView
+        if (signInContainer.visibility == View.VISIBLE && webView != null) {
+            if (webView.canGoBack()) webView.goBack() else closeSignIn()
+        } else {
+            super.onBackPressed()
+        }
     }
 
     companion object {
+        private const val PREFS = "employees"
+        private const val KEY_EMPLOYEES = "employees_v1"
+        private const val KEY_SELECTED = "selected_id"
+        private const val KEY_DEFAULT_USED = "default_profile_used"
+        private const val STATUS_UNKNOWN = "unknown"
+        private const val STATUS_LOGIN_HAI = "login_hai"
+        private const val STATUS_LOGIN_NAHI = "login_nahi"
         private const val MUSE_HOME = "https://muse.ai/"
         private const val GATEWAY_PAGE = "https://muse.ai/robots.txt"
 
-        // Desktop ke window.__msg API par chalta hai (gatewayPage.ts).
-        // Ek naya session id = nayi conversation (desktop httpRunner.ts jaisa).
-        private val TEST_SCRIPT = """
+        // Desktop ke window.__msg API par chalta hai (gatewayPage.ts),
+        // bilkul step-1 jaisa. %ORDER%/%SESSION%/%MODE% app bhar deta hai.
+        // Session id diya ho to wahi chat aage badhti hai, warna nayi chat.
+        private val ORDER_SCRIPT = """
             (function () {
+              var orderText = %ORDER%;
+              var givenSession = %SESSION%;
+              var mode = %MODE%;
               function send(o) { AndroidBridge.onResult(JSON.stringify(o)); }
               function progress(m) { AndroidBridge.onProgress(m); }
               function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -236,12 +808,16 @@ class MainActivity : Activity() {
                            message: probe.message || 'sign-in check fail' });
                     return;
                   }
-                  progress('Connect ho gaya. Test message bhej raha hu...');
-                  var sessionId = crypto.randomUUID();
+                  if (mode === 'probe') {
+                    send({ ok: true, probeOnly: true });
+                    return;
+                  }
+                  progress('Connect ho gaya. Order bhej raha hu...');
+                  var sessionId = givenSession || crypto.randomUUID();
                   try { await window.__msg.subscribe(sessionId); } catch (e) {}
                   var sent = await window.__msg.send(
                     sessionId,
-                    [{ type: 'text', text: 'Hello, sirf test hai. Ek line me jawab do.' }],
+                    [{ type: 'text', text: orderText }],
                     'muse4ai-mobile'
                   );
                   var ack = null;
@@ -256,7 +832,7 @@ class MainActivity : Activity() {
                            message: JSON.stringify(ack.ack) });
                     return;
                   }
-                  progress('Message gaya. Jawab ka wait kar raha hu...');
+                  progress('Order gaya. Jawab ka wait kar raha hu...');
                   var lastText = '';
                   for (var j = 0; j < 60; j++) {
                     await sleep(3000);

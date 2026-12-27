@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Muse4AI Mobile Test"
+        android:label="Muse4AI Mobile"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
