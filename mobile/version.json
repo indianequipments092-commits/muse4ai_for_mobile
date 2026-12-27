@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "0.7-ui",
+  "versionCode": 8,
+  "versionName": "0.8-minimal",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Step 5 aa gaya: Muse4AI jaisa tab wala UI — Team, Kaam, Approval, Settings. Employee card/page aur task page bhi. Login, employee aur history bache rahenge."
+  "note": "Design 7 Minimal Saada aa gaya: saaf safed look, patli border wale card, ek shaant hara rang, icon ke saath tab. Kaam sab wahi hai, login, employee aur history bache rahenge."
 }

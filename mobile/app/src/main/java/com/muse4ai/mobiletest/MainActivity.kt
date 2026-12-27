@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.net.Uri
@@ -22,6 +23,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -52,6 +54,10 @@ import java.util.Locale
 import java.util.UUID
 
 /**
+ * Design 7 "Minimal Saada" (user ne 10 HTML design me se 7 chuna):
+ * saaf halka background, safed card patli border ke saath, ek shaant
+ * hara accent rang, bade saaf akshar, vector icon, kam sajawat.
+ * Sirf look badla hai — kaam, data keys aur profile waisi hi hain.
  * Step 5: Muse4AI jaisa tab wala UI (Team / Kaam / Approval / Settings),
  * employee card+page, task page. Data keys step-4 wale hi hain, isliye
  * update par employee/login/master/role/note/history sab bache rehte hain.
@@ -226,6 +232,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Minimal Saada: upar-neeche ki patti bhi halki safed.
+        window.statusBarColor = Color.rgb(250, 250, 248)
+        window.navigationBarColor = Color.WHITE
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         loadEmployees()
         loadTasks()
         buildUi()
@@ -251,19 +263,76 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun label(text: String, size: Float = 15f, color: Int = Color.DKGRAY): TextView =
+    // Design 7 Minimal Saada ke rang: halka background, safed card,
+    // patli halki border, ek shaant hara accent. Chamkila kuch nahi.
+    private val colBg = Color.rgb(250, 250, 248)
+    private val colCard = Color.WHITE
+    private val colBorder = Color.rgb(230, 230, 225)
+    private val colInk = Color.rgb(26, 26, 24)
+    private val colMuted = Color.rgb(107, 107, 102)
+    private val colAccent = Color.rgb(47, 125, 107)
+    private val colAccentSoft = Color.rgb(234, 243, 240)
+    private val colDanger = Color.rgb(176, 64, 54)
+
+    private fun icon(res: Int, tint: Int, sizeDp: Int = 20): Drawable? = try {
+        getDrawable(res)?.mutate()?.apply {
+            setTint(tint)
+            setBounds(0, 0, dp(sizeDp), dp(sizeDp))
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun label(text: String, size: Float = 15f,
+                      color: Int = Color.rgb(107, 107, 102)): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
             setTextColor(color)
-            setPadding(0, dp(6), 0, dp(6))
+            setLineSpacing(0f, 1.3f)
+            setPadding(0, dp(4), 0, dp(4))
         }
 
-    private fun button(text: String, track: Boolean = true, onClick: () -> Unit): Button =
+    // Saada safed input dabba: patli border, andar jagah, bada akshar.
+    private fun input(hintText: String = "", single: Boolean = false,
+                      minL: Int = 1): EditText =
+        EditText(this).apply {
+            hint = hintText
+            setSingleLine(single)
+            minLines = minL
+            textSize = 16f
+            setTextColor(colInk)
+            setHintTextColor(Color.rgb(160, 160, 152))
+            setLineSpacing(0f, 1.3f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = cardBackground(colCard, colBorder)
+        }
+
+    // Saada button: safed, patli border, bade akshar, bada tap area.
+    // primary = accent bhara hua (sabse bada kaam), baaki safed.
+    private fun button(text: String, track: Boolean = true,
+                       primary: Boolean = false, iconRes: Int = 0,
+                       onClick: () -> Unit): Button =
         Button(this).apply {
             this.text = text
+            isAllCaps = false
+            textSize = 15f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            minHeight = dp(52)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setTextColor(if (primary) Color.WHITE else colInk)
+            background = cardBackground(
+                if (primary) colAccent else colCard,
+                if (primary) colAccent else colBorder)
+            stateListAnimator = null
+            elevation = 0f
+            if (iconRes != 0) {
+                setCompoundDrawables(
+                    icon(iconRes, if (primary) Color.WHITE else colAccent, 18),
+                    null, null, null)
+                compoundDrawablePadding = dp(8)
+            }
             if (track) actionButtons.add(this)
             setOnClickListener { onClick() }
         }
@@ -272,44 +341,62 @@ class MainActivity : Activity() {
     // wahi order do baar na jaye. Update download ke time bhi band.
     private fun refreshActionStates() {
         val enabled = !busy && !updateDownloading
-        for (b in actionButtons) b.isEnabled = enabled
+        for (b in actionButtons) {
+            b.isEnabled = enabled
+            b.alpha = if (enabled) 1f else 0.45f
+        }
         if (::approvalContainer.isInitialized) {
             for (i in 0 until approvalContainer.childCount) {
                 val rowView = approvalContainer.getChildAt(i) as? ViewGroup ?: continue
                 for (j in 0 until rowView.childCount) {
                     val child = rowView.getChildAt(j)
-                    if (child is Button) child.isEnabled = enabled
+                    if (child is Button) {
+                        child.isEnabled = enabled
+                        child.alpha = if (enabled) 1f else 0.45f
+                    }
                 }
             }
         }
-        if (::stopButton.isInitialized) stopButton.isEnabled = busy
+        if (::stopButton.isInitialized) {
+            stopButton.isEnabled = busy
+            stopButton.alpha = if (busy) 1f else 0.45f
+        }
         refreshTabBadges()
     }
 
     private fun row(vararg buttons: Button): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            for (b in buttons) {
-                addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            for ((i, b) in buttons.withIndex()) {
+                val lp = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                if (i > 0) lp.leftMargin = dp(10)
+                lp.topMargin = dp(6)
+                lp.bottomMargin = dp(6)
+                addView(b, lp)
             }
         }
 
     // Card jaisa dabba: gol kone, halka rang, saaf kinara.
-    private fun cardBackground(fill: Int, stroke: Int): GradientDrawable =
+    private fun cardBackground(fill: Int, stroke: Int,
+                               strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(16).toFloat()
             setColor(fill)
-            setStroke(dp(1), stroke)
+            setStroke(dp(strokeDp), stroke)
         }
 
     private fun sectionTitle(text: String): TextView =
-        label(text, 18f, Color.BLACK).apply { setTypeface(typeface, Typeface.BOLD) }
+        label(text, 20f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(22), 0, dp(8))
+        }
 
     private fun tabPage(): Pair<ScrollView, LinearLayout> {
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(16))
+            setPadding(dp(20), dp(8), dp(20), dp(28))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -342,10 +429,11 @@ class MainActivity : Activity() {
             btn.text = labels[name] ?: name
             val active = name == currentTab
             btn.setTypeface(btn.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
-            btn.setTextColor(if (active) Color.WHITE else Color.DKGRAY)
+            btn.setTextColor(if (active) colAccent else colMuted)
             btn.background = cardBackground(
-                if (active) Color.rgb(33, 90, 160) else Color.rgb(232, 236, 242),
-                Color.rgb(180, 190, 205))
+                if (active) colAccentSoft else Color.TRANSPARENT,
+                Color.TRANSPARENT)
+            btn.compoundDrawables[1]?.setTint(if (active) colAccent else colMuted)
         }
     }
 
@@ -356,13 +444,13 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         val mainRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(247, 248, 251))
+            setBackgroundColor(colBg)
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(4))
+            setPadding(dp(20), dp(20), dp(20), dp(2))
         }
-        header.addView(label("Muse4AI Mobile", 22f, Color.BLACK).apply {
+        header.addView(label("Muse4AI Mobile", 24f, colInk).apply {
             setTypeface(typeface, Typeface.BOLD)
         })
         statusView = label("")
@@ -381,12 +469,9 @@ class MainActivity : Activity() {
         listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         teamRoot.addView(listContainer)
         teamRoot.addView(sectionTitle("Naya employee jodo"))
-        nameInput = EditText(this).apply {
-            hint = "Naye employee ka naam, jese MH12"
-            setSingleLine(true)
-        }
+        nameInput = input("Naye employee ka naam, jese MH12", single = true)
         teamRoot.addView(nameInput)
-        teamRoot.addView(row(button("Employee jodo") { addEmployee() }))
+        teamRoot.addView(row(button("Employee jodo", primary = true) { addEmployee() }))
         tabContent.addView(teamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["team"] = teamScroll
@@ -394,22 +479,21 @@ class MainActivity : Activity() {
         // ---- KAAM tab: order composer + plan + jawab + purane kaam ----
         val (kaamScroll, kaamRoot) = tabPage()
         kaamRoot.addView(sectionTitle("Kaam — order do"))
-        masterLabel = label("", 16f, Color.BLACK)
+        masterLabel = label("", 16f, colInk)
         kaamRoot.addView(masterLabel)
-        orderInput = EditText(this).apply {
-            hint = "Order likho, jese: aaj ka kaam batao"
-            minLines = 3
-        }
+        orderInput = input("Order likho, jese: aaj ka kaam batao", minL = 3)
         kaamRoot.addView(orderInput)
         fileLabel = label("File: koi file nahi judi hai.")
         kaamRoot.addView(fileLabel)
         kaamRoot.addView(row(
-            button("File jodo") { pickFile() },
+            button("File jodo", iconRes = R.drawable.ic_attach) { pickFile() },
             button("File hatao") { clearPendingFile(manual = true) }
         ))
         kaamRoot.addView(row(
-            button("Master ko order do") { startMasterOrder() },
-            button("Roko", track = false) { stopFlow() }.also { stopButton = it }
+            button("Master ko order do", primary = true,
+                iconRes = R.drawable.ic_send) { startMasterOrder() },
+            button("Roko", track = false,
+                iconRes = R.drawable.ic_stop) { stopFlow() }.also { stopButton = it }
         ))
         kaamRoot.addView(row(
             button("Is employee ko bhejo") { sendToSelected() },
@@ -422,18 +506,19 @@ class MainActivity : Activity() {
         planContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = cardBackground(Color.rgb(255, 248, 225), Color.rgb(220, 190, 110))
-            setPadding(dp(12), dp(8), dp(12), dp(12))
+            background = cardBackground(colAccentSoft, Color.rgb(196, 220, 211))
+            setPadding(dp(16), dp(10), dp(16), dp(14))
         }
         planView = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.BLACK)
+            setTextColor(colInk)
+            setLineSpacing(0f, 1.35f)
             setPadding(0, dp(8), 0, dp(8))
             setTextIsSelectable(true)
         }
         planContainer.addView(planView)
         planContainer.addView(row(
-            button("Plan pakka, kaam baanto") { confirmPlan() },
+            button("Plan pakka, kaam baanto", primary = true) { confirmPlan() },
             button("Plan radd karo") { cancelPlan() }
         ))
         fallbackButton = button("Sabko wahi order bhejo") { fallbackSendAll() }
@@ -447,11 +532,12 @@ class MainActivity : Activity() {
         kaamRoot.addView(sectionTitle("Jawab"))
         resultView = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.BLACK)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextColor(colInk)
+            setLineSpacing(0f, 1.35f)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             setTextIsSelectable(true)
             text = "Jawab yaha aayega."
-            background = cardBackground(Color.WHITE, Color.rgb(205, 212, 222))
+            background = cardBackground(colCard, colBorder)
         }
         resultScroll = ScrollView(this).apply {
             addView(resultView)
@@ -463,11 +549,14 @@ class MainActivity : Activity() {
         kaamRoot.addView(resultScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(260)))
         kaamRoot.addView(row(
-            button("Final jawab copy karo") { copyFinal() },
-            button("Jawab copy karo") { copyResults() }
+            button("Final jawab copy karo",
+                iconRes = R.drawable.ic_copy) { copyFinal() },
+            button("Jawab copy karo",
+                iconRes = R.drawable.ic_copy) { copyResults() }
         ))
         kaamRoot.addView(row(
-            button("Final share karo") { shareFinal() },
+            button("Final share karo",
+                iconRes = R.drawable.ic_share) { shareFinal() },
             button("Final .txt save karo") { saveFinalTxt() }
         ))
         kaamRoot.addView(sectionTitle("Purane kaam"))
@@ -486,7 +575,7 @@ class MainActivity : Activity() {
             "Allow wala tap tumhara hi rahega, employee ke Muse page par. " +
                 "Pakka approval card hai ya nahi, ye page kholne par dikhega."))
         approvalRoot.addView(row(
-            button("Approval check karo") { queueApprovalCheck() }
+            button("Approval check karo", primary = true) { queueApprovalCheck() }
         ))
         approvalContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         approvalRoot.addView(approvalContainer)
@@ -500,10 +589,11 @@ class MainActivity : Activity() {
         settingsRoot.addView(label("Version: " + appVersionName() +
             " (automatic update chalu hai — naya version aane par app khud batayega)"))
         settingsRoot.addView(row(
-            button("Update check karo") { checkForUpdate(manual = true) }
+            button("Update check karo", primary = true) { checkForUpdate(manual = true) }
         ))
         settingsRoot.addView(row(
             button("History saaf karo") { confirmClearHistory() }
+                .also { it.setTextColor(colDanger) }
         ))
         settingsRoot.addView(sectionTitle("Kaise istemal karein"))
         settingsRoot.addView(label(
@@ -523,23 +613,36 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["settings"] = settingsScroll
 
-        // ---- Neeche tab bar ----
+        // ---- Neeche tab bar: safed, upar patli line, icon + naam ----
+        mainRoot.addView(View(this).apply { setBackgroundColor(colBorder) },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(6), dp(8), dp(10))
+            setPadding(dp(10), dp(8), dp(10), dp(12))
             setBackgroundColor(Color.WHITE)
         }
-        for ((name, text) in listOf(
-            "team" to "Team", "kaam" to "Kaam",
-            "approval" to "Approval", "settings" to "Settings")) {
+        for ((name, text, iconRes) in listOf(
+            Triple("team", "Team", R.drawable.ic_team),
+            Triple("kaam", "Kaam", R.drawable.ic_kaam),
+            Triple("approval", "Approval", R.drawable.ic_approval),
+            Triple("settings", "Settings", R.drawable.ic_settings))) {
             val b = Button(this).apply {
                 this.text = text
+                isAllCaps = false
+                textSize = 12f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(8), dp(4), dp(6))
+                background = cardBackground(Color.TRANSPARENT, Color.TRANSPARENT)
+                stateListAnimator = null
+                elevation = 0f
+                setCompoundDrawables(null, icon(iconRes, colMuted, 22), null, null)
+                compoundDrawablePadding = dp(3)
                 setOnClickListener { showTab(name) }
             }
             tabButtons[name] = b
-            val lp = LinearLayout.LayoutParams(0, dp(52), 1f)
+            val lp = LinearLayout.LayoutParams(0, dp(62), 1f)
             lp.setMargins(dp(3), 0, dp(3), 0)
             tabBar.addView(b, lp)
         }
@@ -551,8 +654,8 @@ class MainActivity : Activity() {
         // ---- Employee page (full-screen overlay) ----
         detailContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setBackgroundColor(Color.rgb(247, 248, 251))
+            setPadding(dp(20), dp(12), dp(20), dp(16))
+            setBackgroundColor(colBg)
             visibility = View.GONE
         }
         val detailScrollInner = LinearLayout(this).apply {
@@ -570,7 +673,7 @@ class MainActivity : Activity() {
         detailInfo = label("")
         detailScrollInner.addView(detailInfo)
         detailScrollInner.addView(row(
-            button("Sign-in karo") { openSignIn() },
+            button("Sign-in karo", primary = true) { openSignIn() },
             button("Login check") { queueProbe() }
         ))
         detailScrollInner.addView(row(
@@ -583,15 +686,15 @@ class MainActivity : Activity() {
             }
         ))
         detailScrollInner.addView(label("Role (jese Scriptwriter, khali = role hatao):"))
-        detailRoleInput = EditText(this).apply { setSingleLine(true) }
+        detailRoleInput = input(single = true)
         detailScrollInner.addView(detailRoleInput)
         detailScrollInner.addView(row(button("Role lagao") { setRoleSelected() }))
         detailScrollInner.addView(label("Note/yaad (har order ke saath khud judegi):"))
-        detailNoteInput = EditText(this).apply { minLines = 2 }
+        detailNoteInput = input(minL = 2)
         detailScrollInner.addView(detailNoteInput)
         detailScrollInner.addView(row(button("Note lagao") { setNoteSelected() }))
         detailScrollInner.addView(label("Naam badlo:"))
-        detailNameInput = EditText(this).apply { setSingleLine(true) }
+        detailNameInput = input(single = true)
         detailScrollInner.addView(detailNameInput)
         detailScrollInner.addView(row(
             button("Naam badlo") { renameSelected() },
@@ -599,6 +702,7 @@ class MainActivity : Activity() {
         ))
         detailScrollInner.addView(row(
             button("Employee hatao") { confirmRemove() }
+                .also { it.setTextColor(colDanger) }
         ))
         detailContainer.addView(button("Wapas jao", track = false) {
             closeEmployeeDetail()
@@ -609,8 +713,8 @@ class MainActivity : Activity() {
         // ---- Task page (full-screen overlay) ----
         taskContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setBackgroundColor(Color.rgb(247, 248, 251))
+            setPadding(dp(20), dp(12), dp(20), dp(16))
+            setBackgroundColor(colBg)
             visibility = View.GONE
         }
         val taskScrollInner = LinearLayout(this).apply {
@@ -627,10 +731,11 @@ class MainActivity : Activity() {
         taskScrollInner.addView(taskTitle)
         taskBody = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.BLACK)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextColor(colInk)
+            setLineSpacing(0f, 1.35f)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             setTextIsSelectable(true)
-            background = cardBackground(Color.WHITE, Color.rgb(205, 212, 222))
+            background = cardBackground(colCard, colBorder)
         }
         taskScrollInner.addView(taskBody)
         taskChoiceContainer = LinearLayout(this).apply {
@@ -638,18 +743,18 @@ class MainActivity : Activity() {
         }
         taskScrollInner.addView(taskChoiceContainer)
         taskScrollInner.addView(label("Follow-up (usi employee/master ko jayega):"))
-        taskFollowInput = EditText(this).apply {
-            hint = "Follow-up likho"
-            minLines = 2
-        }
+        taskFollowInput = input("Follow-up likho", minL = 2)
         taskScrollInner.addView(taskFollowInput)
         taskScrollInner.addView(row(
-            button("Follow-up bhejo") { sendTaskFollowUp() },
+            button("Follow-up bhejo", primary = true,
+                iconRes = R.drawable.ic_send) { sendTaskFollowUp() },
             button("Phir chalao") { runTaskAgain() }
         ))
         taskScrollInner.addView(row(
-            button("Final jawab copy karo") { copyTaskFinal() },
-            button("Final share karo") { shareTaskFinal() }
+            button("Final jawab copy karo",
+                iconRes = R.drawable.ic_copy) { copyTaskFinal() },
+            button("Final share karo",
+                iconRes = R.drawable.ic_share) { shareTaskFinal() }
         ))
         taskContainer.addView(button("Wapas jao", track = false) {
             closeTaskPage()
@@ -660,16 +765,20 @@ class MainActivity : Activity() {
         // ---- Sign-in screen (full-screen, waisa hi jaisa pehle) ----
         signInContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            setBackgroundColor(colBg)
             visibility = View.GONE
         }
-        signInTitle = label("Sign-in", 20f, Color.BLACK)
+        signInTitle = label("Sign-in", 22f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }
         signInContainer.addView(signInTitle)
         signInStatus = label(
             "Apne Muse account se login karo. Chat wala page aane par " +
                 "\"Sign-in ho gaya, wapas jao\" dabao.")
         signInContainer.addView(signInStatus)
-        signInBackButton = button("Sign-in ho gaya, wapas jao", track = false) { closeSignIn() }
+        signInBackButton = button("Sign-in ho gaya, wapas jao",
+            track = false, primary = true) { closeSignIn() }
         signInContainer.addView(signInBackButton)
         // Sign-in WebView iske baad judta hai aur bachi hui poori
         // screen leta hai (createWebView weight 1 deta hai).
@@ -697,7 +806,11 @@ class MainActivity : Activity() {
         selectedId = emp.id
         saveEmployees()
         refreshList()
-        detailTitle.text = (if (emp.id == masterId) "★ " else "") + emp.name +
+        detailTitle.setCompoundDrawables(
+            if (emp.id == masterId) icon(R.drawable.ic_star, colAccent, 20) else null,
+            null, null, null)
+        detailTitle.compoundDrawablePadding = dp(8)
+        detailTitle.text = emp.name +
             if (emp.id == masterId) " (Master)" else ""
         detailInfo.text = "Login haal: " + statusText(emp) +
             "\nRole: " + if (emp.role.isEmpty()) "(koi role nahi)" else emp.role +
@@ -828,7 +941,7 @@ class MainActivity : Activity() {
         container.removeAllViews()
         if (choices.isEmpty()) return
         container.addView(label("Choice aaya hai — ek option dabao, " +
-            "wohi jawab employee ko jayega:", 16f, Color.BLACK))
+            "wohi jawab employee ko jayega:", 16f, colInk))
         for (choice in choices) {
             val b = button(choice, track = false) {
                 val emp = employeeById(empId) ?: selected()
@@ -848,8 +961,10 @@ class MainActivity : Activity() {
                     updateActiveTask("fail — shuru nahi hua", terminal = true)
                 }
             }
-            container.addView(b, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val blp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp.topMargin = dp(8)
+            container.addView(b, blp)
         }
     }
 
@@ -941,24 +1056,27 @@ class MainActivity : Activity() {
             val isSelected = emp.id == selectedId
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(18), dp(16), dp(18), dp(16))
                 background = cardBackground(
-                    when {
-                        isMaster -> Color.rgb(255, 243, 205)
-                        isSelected -> Color.rgb(222, 235, 252)
-                        else -> Color.WHITE
-                    },
-                    if (isSelected) Color.rgb(33, 90, 160) else Color.rgb(205, 212, 222))
+                    if (isSelected) colAccentSoft else colCard,
+                    if (isMaster) colAccent else colBorder,
+                    if (isMaster) 2 else 1)
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { openEmployeeDetail(emp) }
             }
             card.addView(label(
-                (if (isMaster) "★ MASTER  " else "") + emp.name +
+                emp.name +
+                    (if (isMaster) "  ·  Master" else "") +
                     if (isSelected) "  (chuna hua)" else "",
-                18f, Color.BLACK).apply {
+                18f, colInk).apply {
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, 0, 0, dp(2))
+                setPadding(0, 0, 0, dp(4))
+                if (isMaster) {
+                    setCompoundDrawables(icon(R.drawable.ic_star, colAccent, 18),
+                        null, null, null)
+                    compoundDrawablePadding = dp(8)
+                }
             })
             card.addView(label(
                 "Login: " + statusText(emp) +
@@ -967,7 +1085,7 @@ class MainActivity : Activity() {
             ).apply { setPadding(0, 0, 0, 0) })
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.bottomMargin = dp(10)
+            lp.bottomMargin = dp(12)
             listContainer.addView(card, lp)
         }
         if (::masterLabel.isInitialized) {
@@ -976,10 +1094,14 @@ class MainActivity : Activity() {
                 "Master: koi nahi chuna. Team tab me card tap karke " +
                     "\"Master banao\" dabao."
             } else {
-                "★ Master (boss): " + master.name +
+                "Master (boss): " + master.name +
                     (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
                     " — baaki sab worker hain."
             }
+            masterLabel.setCompoundDrawables(
+                if (master == null) null else icon(R.drawable.ic_star, colAccent, 18),
+                null, null, null)
+            masterLabel.compoundDrawablePadding = dp(8)
         }
         refreshActionStates()
     }
@@ -1024,16 +1146,29 @@ class MainActivity : Activity() {
                 else -> "login check nahi hua"
             }
             val rowView = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(14))
+                background = cardBackground(colCard, colBorder)
             }
-            rowView.addView(label(emp.name + ": " + state),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val openButton = button("Page kholo, Allow karo", track = false) {
+            rowView.addView(label(emp.name, 17f, colInk).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(2))
+            })
+            rowView.addView(label(state))
+            val openButton = button("Page kholo, Allow karo",
+                track = false, primary = true) {
                 openEmployeePage(emp, approvalMode = true)
             }
             openButton.isEnabled = !busy && !updateDownloading
-            rowView.addView(openButton)
-            approvalContainer.addView(rowView)
+            openButton.alpha = if (openButton.isEnabled) 1f else 0.45f
+            val blp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp.topMargin = dp(8)
+            rowView.addView(openButton, blp)
+            val rlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            rlp.topMargin = dp(12)
+            approvalContainer.addView(rowView, rlp)
         }
         refreshTabBadges()
     }
@@ -1162,8 +1297,13 @@ class MainActivity : Activity() {
                 " • " + task.target + " • " + task.status + "\n" + shortOrder
             val b = button(title, track = false) { openTaskPage(task) }
             b.maxLines = 3
-            historyContainer.addView(b, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            b.setLineSpacing(0f, 1.3f)
+            val hlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            hlp.topMargin = dp(10)
+            historyContainer.addView(b, hlp)
         }
     }
 
@@ -1743,9 +1883,9 @@ class MainActivity : Activity() {
                     lastOutcomeReply = obj.optString("reply")
                     if (job?.tag == "worker") workerReplies[emp.id] = lastOutcomeReply
                     val block = when (job?.tag) {
-                        "master_plan" -> "★ " + emp.name +
+                        "master_plan" -> emp.name + " (Master)" +
                             " (Master) plan bana raha tha — plan neeche preview me hai."
-                        "master_final" -> "★ " + emp.name +
+                        "master_final" -> emp.name + " (Master)" +
                             " (Master) final jawab jod raha tha — final jawab sabse upar hai."
                         else -> emp.name + " ka jawab:\n\n" + lastOutcomeReply +
                             if (note.isNotEmpty()) "\n\nNote: " + note else ""
@@ -1923,7 +2063,7 @@ class MainActivity : Activity() {
             "task usi bhasha me likho jis me order hai."
         flowStage = "planning"
         statusView.text = "Master " + master.name + " plan bana raha hai..."
-        addTask("Master order", "★ " + master.name, order, master.id)
+        addTask("Master order", master.name + " (Master)", order, master.id)
         if (enqueue(listOf(makeJob(master, prompt, tag = "master_plan",
                 attachFile = true)))) {
             clearPendingFile()
@@ -1973,7 +2113,7 @@ class MainActivity : Activity() {
 
     private fun showPlanPreview(plan: List<Pair<String, String>>) {
         pendingPlan = plan
-        val sb = StringBuilder("★ Master ka plan — kis ko kya kaam milega:\n")
+        val sb = StringBuilder("Master ka plan — kis ko kya kaam milega:\n")
         for ((empId, task) in plan) {
             val emp = employeeById(empId) ?: continue
             sb.append("\n• ").append(emp.name)
@@ -2145,12 +2285,12 @@ class MainActivity : Activity() {
                     updateActiveTask(
                         if (taskFailCount > 0) "pura — kuch hissa fail hua" else "pura",
                         lastOutcomeReply, terminal = true)
-                    finalBlock = "★ MASTER KA FINAL JAWAB:\n\n" + lastOutcomeReply
+                    finalBlock = "MASTER KA FINAL JAWAB:\n\n" + lastOutcomeReply
                     renderResults()
                     statusView.text = "Ho gaya! Final jawab sabse upar hai, " +
                         "neeche har worker ka jawab naam ke saath hai."
                 } else {
-                    finalBlock = "★ MASTER KA FINAL JAWAB nahi juda (master se " +
+                    finalBlock = "MASTER KA FINAL JAWAB nahi juda (master se " +
                         "jawab nahi aaya). Neeche har worker ka jawab hai — " +
                         "\"Jawab copy karo\" se sab copy kar lo."
                     renderResults()

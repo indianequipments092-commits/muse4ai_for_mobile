@@ -1,4 +1,4 @@
-# Muse4AI Mobile (step 5: Muse4AI jaisa tab wala UI)
+# Muse4AI Mobile (0.8-minimal: Design 7 Minimal Saada look)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -175,3 +175,13 @@ ke upar install ho jayein aur login na ude.
   desktop ki tarah ye bhi toot sakta hai. Muse ki shartein manna user ki
   zimmedari hai.
 
+
+## 0.8-minimal: Design 7 Minimal Saada
+
+User ne 10 HTML design me se number 7 "Minimal Saada" chuna, wahi look
+asal app me lagaya: saaf halka background, safed card patli border ke
+saath, ek shaant hara accent rang, bade saaf akshar, vector icon
+(Team/Kaam/Approval/Settings tab, master star, file, copy, share,
+roko), tab bar safed upar patli line ke saath. Sirf look badla hai —
+sab kaam, login, employee, master, role, note aur history waisi hi
+bache rehte hain.
