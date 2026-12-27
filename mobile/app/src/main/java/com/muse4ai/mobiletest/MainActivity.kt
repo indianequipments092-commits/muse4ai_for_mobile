@@ -4585,6 +4585,23 @@ class MainActivity : Activity() {
                         Color.TRANSPARENT, chatBorder(), 999)
                     bossActionContainer.addView(row(openBtn))
                 }
+                for ((empId, task) in plan) {
+                    val emp = employeeById(empId) ?: continue
+                    val editBtn = button("Edit " + emp.name +
+                        " message", track = false) {
+                        editPlanTask(empId)
+                    }
+                    editBtn.background = roundedBackground(
+                        Color.TRANSPARENT, chatBorder(), 999)
+                    bossActionContainer.addView(row(editBtn))
+                }
+                if (bossNeedsManager) {
+                    val editMgr = button("Edit Manager order",
+                        track = false) { editManagerTask() }
+                    editMgr.background = roundedBackground(
+                        Color.TRANSPARENT, chatBorder(), 999)
+                    bossActionContainer.addView(row(editMgr))
+                }
                 val sendPlan = button("Send plan to workers", track = false,
                     primary = true, iconRes = R.drawable.ic_send) {
                     confirmBossPlan()
@@ -4687,6 +4704,18 @@ class MainActivity : Activity() {
             appendBossMessage("error", geminiNoUsableMessage() +
                 " Tap \"Add API Key\" below, then tell me the work again.")
             refreshBossActions()
+            return
+        }
+        // "Sab ko roko / stop karo" command Boss plan me nahi,
+        // app turant rokta hai.
+        val lowOrder = order.lowercase()
+        if (pendingFileName.isEmpty() &&
+            (lowOrder.contains("roko") || lowOrder.contains("rok do") ||
+             lowOrder == "stop" || lowOrder.contains("stop karo") ||
+             lowOrder.contains("band karo"))) {
+            bossInput.text.clear()
+            appendBossMessage("user", order)
+            bossStop()
             return
         }
         val simple = pendingFileName.isEmpty() && isSimpleChat(order)
@@ -4857,7 +4886,9 @@ class MainActivity : Activity() {
             "bhej", "bolo", "bol do", "baat karo", "baat kar",
             "usse", "unse", "usko", "unko", "ko bolo", "se pooch",
             "poochho", "pucho", "team", "employee", "send", "tell",
-            "ask", "talk to", "message them", "both")
+            "ask", "talk to", "message them", "both", "likhwao",
+            "banwao", "karwao", "kitna hua", "final bana",
+            "manager ko", "sab se", "sabse")
         if (workWords.any { text.contains(it) }) return false
         if (employees.any {
                 text.contains(it.name.lowercase()) }) return false
@@ -4915,6 +4946,27 @@ class MainActivity : Activity() {
             "OK. Never invent a worker reply. You cannot tap " +
             "Allow/approval — only the user can. Never ask for API " +
             "keys or passwords. Never give false news.\n" +
+            "COMMAND SAMJHO — HAR TARAH KI COMMAND: The user " +
+            "writes broken Roman Hinglish in short pieces, wrong " +
+            "spelling, bro style. Understand him as he writes: " +
+            "never get stuck on spelling or grammar, catch the " +
+            "MATLAB (meaning). Reply in the same Hinglish, short. " +
+            "For EVERY command separate two things: (1) KIS KO — " +
+            "which worker/Manager/both/all, (2) KYA — the real " +
+            "message or work that person must receive. NEVER copy " +
+            "the user's instruction line to a worker. Examples: " +
+            "\"T1 ko hi bolo\" -> T1 gets only \"Hi\". \"Dono ko " +
+            "bolo kal video banana hai\" -> both get \"Kal video " +
+            "banana hai\" (never \"dono ko bolo\"). \"Dono se " +
+            "script likhwao\" -> each gets the real script task. " +
+            "\"Manager ko bolo final bana de\" -> Manager gets " +
+            "the real final-file order. \"T2 se poochho kitna " +
+            "hua\" -> T2 gets \"Kitna kaam hua hai? Status " +
+            "batao.\" File ke saath kaam -> plan me file ka " +
+            "istemal saaf likho. Aam baat/sawaal -> seedha jawab, " +
+            "plan nahi. If the command is unclear — kis ko ya " +
+            "kya, pakka nahi — ask ONE short question in " +
+            "Hinglish, never send a guessed/wrong order.\n" +
             "HOW WORK FLOWS: work order (also \"message both\", " +
             "\"talk to them\", \"tell T2\") -> you make a plan " +
             "card -> user confirms -> app sends the real order -> " +
@@ -4991,8 +5043,22 @@ class MainActivity : Activity() {
             "to talk to workers (like \"message both\", \"talk to " +
             "them\", \"tell T2\"), that IS work: make a plan with " +
             "one task for each named worker, or every ready worker " +
-            "for \"both/all\", task = the exact message to send " +
-            "and ask for their reply, needs_manager=false. In the " +
+            "for \"both/all\", needs_manager=false. TASK = ONLY " +
+            "the real message/work for that worker, saaf karke. " +
+            "NEVER put the user's instruction words in task: no " +
+            "\"T1 ko hi bolo\", no \"dono ko bolo\", no \"usse " +
+            "poochho\" — task is what the worker reads, e.g. " +
+            "\"Hi\", \"Kal video banana hai\", \"Kitna kaam hua " +
+            "hai? Status batao.\", or the full real script/file " +
+            "task. Naam/instruction alag, message alag. Manager " +
+            "command (\"Manager ko bolo final bana de\"): " +
+            "needs_manager=true, manager_task = real final order, " +
+            "tasks empty if no worker part. File attached: task " +
+            "must say clearly what to do with the attached file. " +
+            "Command samajh na aaye (kis ko/kya pakka nahi) to " +
+            "plan MAT banao: type chat me ek chhota sawaal " +
+            "Hinglish me poochho. Galat order kabhi mat bhejo. " +
+            "In the " +
             "plan reply NEVER say sent/done — only that the plan " +
             "is ready for the user's OK. Reply short, in the " +
             "user's language, no strange talk. Raw-part tasks go only to WORKERS who are " +
@@ -5099,7 +5165,9 @@ class MainActivity : Activity() {
                 else -> "login haal pakka nahi, bhejne se pehle " +
                     "app khud check karega."
             })
-            sb.append(":\n").append(task)
+            sb.append("\n").append(emp.name)
+                .append(" ko ye asal message jayega:\n\"")
+                .append(task).append("\"")
         }
         val notInPlan = employees.filter { e ->
             plan.none { it.first == e.id } &&
@@ -5117,8 +5185,8 @@ class MainActivity : Activity() {
         if (bossNeedsManager) {
             sb.append("\n\nMANAGER step — ")
             sb.append(mgr?.name ?: "not chosen")
-            sb.append(" will edit/render all raw parts and make one " +
-                "final file:\n").append(bossManagerTask)
+            sb.append(" ko ye asal order jayega:\n\"")
+                .append(bossManagerTask).append("\"")
             if (!managerReady()) {
                 sb.append("\n\nManager is not ready. Choose a Manager " +
                     "in Team (tap a worker, tap \"Make Manager\"), " +
@@ -5126,7 +5194,12 @@ class MainActivity : Activity() {
                     "start until the Manager is ready.")
             }
         }
-        sb.append("\n\nTap \"Send plan to workers\" to start. " +
+        if (bossFileName.isNotEmpty()) {
+            sb.append("\n\nFile saath jayegi: ").append(bossFileName)
+        }
+        sb.append("\n\nUpar asal message dekho — galat lage to " +
+            "neeche Edit dabakar badal do. Tap \"Send plan to " +
+            "workers\" to start. " +
             "No work will be sent without your OK.")
         appendBossMessage("plan", sb.toString())
         addTask("Boss order",
@@ -5139,6 +5212,62 @@ class MainActivity : Activity() {
         bossStatusLabel.text = "Plan is ready. Check it and confirm or cancel."
         notifyUser("Boss plan ready", "Check the plan in Boss chat.")
         refreshBossActions()
+    }
+
+    // Plan card par asal message user badal sake, bhejne se pehle.
+    private fun editPlanTask(empId: String) {
+        val plan = bossPendingPlan ?: return
+        val emp = employeeById(empId) ?: return
+        val current = plan.firstOrNull { it.first == empId }?.second
+            ?: return
+        val field = EditText(this).apply {
+            setText(current)
+            setSelection(text.length)
+            minLines = 2
+        }
+        AlertDialog.Builder(this)
+            .setTitle(emp.name + " ko ye message jayega")
+            .setView(field)
+            .setPositiveButton("Save") { _, _ ->
+                val newTask = field.text.toString().trim()
+                if (newTask.isNotEmpty()) {
+                    bossPendingPlan = plan.map {
+                        if (it.first == empId) it.first to newTask
+                        else it
+                    }
+                    appendBossMessage("plan", emp.name +
+                        " ko ab ye asal message jayega:\n\"" +
+                        newTask + "\"\n\nSahi hai to \"Send " +
+                        "plan to workers\" dabao.")
+                    refreshBossActions()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun editManagerTask() {
+        val field = EditText(this).apply {
+            setText(bossManagerTask)
+            setSelection(text.length)
+            minLines = 2
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Manager ko ye order jayega")
+            .setView(field)
+            .setPositiveButton("Save") { _, _ ->
+                val newTask = field.text.toString().trim()
+                if (newTask.isNotEmpty()) {
+                    bossManagerTask = newTask
+                    appendBossMessage("plan",
+                        "Manager ko ab ye asal order jayega:\n\"" +
+                        newTask + "\"\n\nSahi hai to \"Send " +
+                        "plan to workers\" dabao.")
+                    refreshBossActions()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun confirmBossPlan() {

@@ -1,6 +1,6 @@
 {
-  "versionCode": 26,
-  "versionName": "1.16-reliable",
+  "versionCode": 27,
+  "versionName": "1.17-saaf-order",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Worker message pakka reliable: bhejne se pehle login/connect check, plan card par login nahi/paused worker saaf Open button ke saath, fail ho to app khud 3 baar dobara try karega, pakka sent tabhi jab order Muse chat me dikhe, app band ho jaye to bacha message wapas khulne par khud jayega, fail par exact wajah aur Phir bhejo button. Login, keys, chats sab bachega."
+  "note": "Boss order saaf karke bhejega: T1 ko hi bolo to T1 ko sirf Hi jayega, instruction wali line copy nahi hogi. Har tarah ki command samjhega, tooti Hinglish aur galat spelling par atke ga nahi, matlab pakdega. Plan card par asal message dikhega, Edit se badal sakte ho. Samajh na aaye to chhota sawaal poochhega, galat nahi bhejega. Login, keys, chats sab bachega."
 }
