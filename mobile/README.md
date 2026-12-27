@@ -1,4 +1,4 @@
-# Muse Team (1.7-boss-sach)
+# Muse Team (1.8-fast-bg)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,25 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.7-boss-sach
+## What is new in 1.8-fast-bg
+
+- **Stop is instant:** tapping Stop cancels the Gemini call and the
+  worker wait at once, clears the queue and frees the chat. An order
+  already sent to a worker cannot come back, and the app says so.
+- **Background work:** worker work runs behind the Boss chat. You can
+  keep talking to the Boss while it runs; a progress strip below the
+  chat always shows what is happening and whose reply is waiting.
+  The final answer lands in the same chat with a notification.
+- **Fast worker replies:** all workers run together (up to 3 at
+  once, one job per employee) instead of one by one, and the reply
+  check starts at once, then every 0.7s / 1.2s / 2s, so each reply
+  shows as soon as it comes.
+- **Boss talks like MH11:** bro-wali Hinglish, short and clear,
+  problems told at once, progress told without being asked, never
+  lies, sorry and fix on a mistake, quality first. The Boss is still
+  Gemini and never claims to be MH11.
+
+## What was new in 1.7-boss-sach
 
 - Boss never lies: "message both workers" / "talk to them" makes a plan
   card. "Sent" is only said after you tap "Send plan to workers" and the

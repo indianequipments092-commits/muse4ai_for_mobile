@@ -1,6 +1,6 @@
 {
-  "versionCode": 17,
-  "versionName": "1.7-boss-sach",
+  "versionCode": 18,
+  "versionName": "1.8-fast-bg",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss never lies now: saying message both workers or talk to them makes a plan card, and sent is only said after you tap Send plan to workers and the real order goes. Each worker reply shows in Boss chat with a waiting checklist. Boss has full teaching of what it does and does not do. New three-dot chat menu: new chat, history, search, folders, pin, archive and restore, rename, share, export, delete, Best/Fast model and API Keys status. Old Boss chat stays as Main chat. Sign-ins, employees and keys stay."
+  "note": "Stop is instant now, work runs in the background while you keep chatting with the Boss, a progress strip below shows what is happening and whose reply is waiting, all workers run together and replies are checked fast so each reply shows as soon as it comes. Boss now talks like MH11: bro-wali Hinglish, short and clear, problems told at once, progress told without asking, never lies. Sign-ins, employees, keys and chats stay."
 }

@@ -157,7 +157,8 @@ class MainActivity : Activity() {
         val fileName: String = "", val fileMime: String = "",
         val fileB64: String = "",
         val profilePath: String = "", val profileContent: String = "",
-        var retried: Boolean = false
+        var retried: Boolean = false,
+        var counted: Boolean = false
     )
 
     private val employees = mutableListOf<Employee>()
@@ -285,6 +286,7 @@ class MainActivity : Activity() {
     private lateinit var bossActionContainer: LinearLayout
     private lateinit var bossStopButton: Button
     private lateinit var bossSendButton: Button
+    private lateinit var bossProgressLabel: TextView
     private lateinit var apiKeysContainer: LinearLayout
     private lateinit var apiKeysList: LinearLayout
     private lateinit var apiKeysSummary: TextView
@@ -295,6 +297,12 @@ class MainActivity : Activity() {
     private var bossStreaming = false
     private val geminiKeyCache = mutableMapOf<Int, String>()
     private var bossStopRequested = false
+    private var bossCallSeq = 0
+    private val bossQueuedMessages = ArrayDeque<String>()
+    private var pendingBossFinal = false
+    @Volatile private var geminiConnection: HttpURLConnection? = null
+    @Volatile private var geminiThread: Thread? = null
+    private var bossWorkOrder = ""
     private var bossPendingPlan: List<Pair<String, String>>? = null
     private var bossOrder = ""
     private var bossManagerTask = ""
@@ -330,6 +338,12 @@ class MainActivity : Activity() {
     private var currentJob: Job? = null
     private var currentToken = 0
     private var gatewayWebView: WebView? = null
+    // Parallel workers: har employee ka apna job/token/page, ek saath
+    // max 3 chalein taaki sab Muse ka reply jaldi aaye.
+    private val activeJobs = LinkedHashMap<String, Job>()
+    private val activeTokens = HashMap<Int, String>()
+    private val activeWebViews = HashMap<String, WebView>()
+    private val activeWatchdogs = HashMap<String, Runnable>()
     private var gatewayBundle: String? = null
     private val resultBlocks = LinkedHashMap<String, String>()
     // Master flow of haalat
@@ -357,7 +371,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun onProgress(message: String) {
             runOnUiThread {
-                if (token != currentToken) return@runOnUiThread
+                if (activeTokens[token] != employeeId) return@runOnUiThread
                 val emp = employeeById(employeeId) ?: return@runOnUiThread
                 statusView.text = emp.name + ": " + message
                 if ((flowStage == "boss_working" ||
@@ -365,6 +379,7 @@ class MainActivity : Activity() {
                     ::bossStatusLabel.isInitialized) {
                     bossStatusLabel.text = emp.name + ": " + message
                 }
+                updateBossProgress(emp.name + ": " + message)
                 setBlock(employeeId, emp.name + " — " + message)
             }
         }
@@ -372,7 +387,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun onResult(json: String) {
             runOnUiThread {
-                if (token != currentToken) return@runOnUiThread
+                if (activeTokens[token] != employeeId) return@runOnUiThread
                 handleResult(employeeId, json)
             }
         }
@@ -1690,6 +1705,19 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(18); bottomMargin = dp(8)
+        })
+        // Neeche progress patti: kaam peeche chale, ye batati rahe
+        // kya ho raha hai, kis ka reply baki hai. Chat band nahi hoti.
+        bossProgressLabel = label("", 13f, chatInk()).apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = roundedBackground(chatSoft(), chatBorder(), 999)
+            visibility = View.GONE
+        }
+        bossContainer.addView(bossProgressLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(14); rightMargin = dp(14)
+            topMargin = dp(2); bottomMargin = dp(8)
         })
         // Ek gol pill composer: attach + likhne ki jagah + stop/send andar.
         val bossComposer = LinearLayout(this).apply {
@@ -3041,6 +3069,7 @@ class MainActivity : Activity() {
         var connection: HttpURLConnection? = null
         return try {
             connection = URL(url).openConnection() as HttpURLConnection
+            geminiConnection = connection
             connection.connectTimeout = connectMs
             connection.readTimeout = readMs
             connection.setRequestProperty("x-goog-api-key", key)
@@ -3091,6 +3120,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             -1 to (e.message ?: "internet problem")
         } finally {
+            if (geminiConnection === connection) geminiConnection = null
             connection?.disconnect()
         }
     }
@@ -3159,9 +3189,11 @@ class MainActivity : Activity() {
         val startedAt = System.currentTimeMillis()
         val deadlineMs = if (fastChat) 40000L else 100000L
         for (model in models) {
-            if (stopAll) break
+            if (stopAll || bossStopRequested ||
+                Thread.currentThread().isInterrupted) break
             for (slot in slots) {
-                if (stopAll) break
+                if (stopAll || bossStopRequested ||
+                    Thread.currentThread().isInterrupted) break
                 if (System.currentTimeMillis() - startedAt > deadlineMs) {
                     stopAll = true
                     break
@@ -3213,6 +3245,11 @@ class MainActivity : Activity() {
                     lastCode = code
                     lastModel = model
                     continue
+                }
+                if (bossStopRequested ||
+                    Thread.currentThread().isInterrupted) {
+                    return GeminiResult(false, errorKind = "stopped",
+                        errorMsg = "Stopped.")
                 }
                 val err = geminiErrorText(respBody)
                 lastError = err
@@ -3688,6 +3725,35 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // Neeche wali progress patti: background kaam ka haal hamesha
+    // dikhe, Boss chat baat ke liye khuli rahe.
+    private fun updateBossProgress(explicit: String? = null) {
+        if (!::bossProgressLabel.isInitialized) return
+        val waiting = bossPlanWorkers.filter { it !in workerReplies.keys }
+            .mapNotNull { employeeById(it)?.name }
+        val doneCount = bossPlanWorkers.count { it in workerReplies.keys }
+        val text = explicit ?: when {
+            flowStage == "boss_working" && bossPlanWorkers.isNotEmpty() ->
+                "Background work: " + doneCount + "/" +
+                    bossPlanWorkers.size + " reply aa gaya" +
+                    if (waiting.isEmpty()) " — sab aa gaya."
+                    else " · Waiting: " + waiting.joinToString(", ") +
+                        " · Tum Boss se baat kar sakte ho."
+            flowStage == "boss_manager" ->
+                "Background work: Manager final file bana raha hai" +
+                    " · Tum Boss se baat kar sakte ho."
+            busy -> "Background work chal raha hai" +
+                if (queue.isNotEmpty()) " · " + queue.size +
+                    " order line me hai." else "." +
+                " Tum Boss se baat kar sakte ho."
+            bossBusy -> "Boss jawab de raha hai..."
+            else -> ""
+        }
+        bossProgressLabel.text = text
+        bossProgressLabel.visibility =
+            if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
     private fun appendBossMessage(role: String, text: String) {
         bossChat.add(role to text)
         while (bossChat.size > 100) bossChat.removeAt(0)
@@ -3889,9 +3955,11 @@ class MainActivity : Activity() {
                 if (bossBusy || busy) View.VISIBLE else View.GONE
         }
         if (::bossSendButton.isInitialized) {
-            bossSendButton.isEnabled = !bossBusy && !busy
+            // Background kaam chale to bhi Boss se baat ho sakti hai.
+            bossSendButton.isEnabled = !updateDownloading
             bossSendButton.alpha = if (bossSendButton.isEnabled) 1f else 0.45f
         }
+        updateBossProgress()
         if (bossBusy && !bossStreaming) {
             val typingRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -4002,12 +4070,31 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // STOP TURANT: usi pal ruke. Gemini call cancel, worker intezaar
+    // cancel, queue saaf, chat turant free. Jo order worker ko ja
+    // chuka woh wapas nahi aayega — ye saaf likho.
     private fun bossStop() {
+        val wasBusy = bossBusy || busy
         bossStopRequested = true
-        if (busy) stopFlow()
-        bossStatusLabel.text = "Stopping... work already sent cannot " +
-            "come back; it will stop when the reply arrives."
+        bossCallSeq++
+        bossQueuedMessages.clear()
+        pendingBossFinal = false
+        try { geminiConnection?.disconnect() } catch (e: Exception) { }
+        geminiThread?.interrupt()
+        geminiThread = null
+        bossBusy = false
+        bossStreaming = false
+        if (busy || queue.isNotEmpty()) stopFlow()
+        if (wasBusy) {
+            appendBossMessage("system", "Stopped. Jo order worker ko " +
+                "ja chuka tha woh wapas nahi aayega, lekin app ab " +
+                "turant free hai — naya message bhej sakte ho.")
+        }
+        bossStatusLabel.text = "Stopped."
         statusView.text = "Stopped."
+        updateBossProgress("")
+        refreshBossActions()
+        refreshTabBadges()
     }
 
     private fun sendBossMessage() {
@@ -4016,8 +4103,9 @@ class MainActivity : Activity() {
             bossStatusLabel.text = "Write your work first."
             return
         }
-        if (bossBusy || busy || updateDownloading) {
-            bossStatusLabel.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            bossStatusLabel.text = "Update download ho raha hai, " +
+                "thoda ruko bro."
             return
         }
         if (!geminiUsable()) {
@@ -4026,26 +4114,68 @@ class MainActivity : Activity() {
             refreshBossActions()
             return
         }
-        if (bossPendingPlan != null) {
-            bossStatusLabel.text = "A plan is waiting. Send it to workers " +
-                "or cancel it first."
+        val simple = pendingFileName.isEmpty() && isSimpleChat(order)
+        if (bossPendingPlan != null && !simple) {
+            bossStatusLabel.text = "Bro, ek plan ready hai. Pehle " +
+                "\"Send plan to workers\" dabao ya Cancel karo, " +
+                "phir naya kaam do. Aam baat abhi bhi kar sakte ho."
             return
         }
         bossInput.text.clear()
+        appendBossMessage("user", order +
+            if (pendingFileName.isNotEmpty())
+                "\n[File: " + pendingFileName + "]" else "")
+        if (bossBusy) {
+            // Boss pehle jawab de raha hai: message line me, jawab
+            // aate hi khud chalega. Chat band nahi hoti.
+            if (pendingFileName.isNotEmpty()) {
+                bossStatusLabel.text = "Bro, file wala message Boss " +
+                    "ke jawab ke baad bhejna, file abhi lagi rahegi."
+                bossQueuedMessages.add(order)
+            } else {
+                bossQueuedMessages.add(order)
+                bossStatusLabel.text = "Message line me hai bro, " +
+                    "Boss jawab dete hi iska bhi jawab dega."
+            }
+            updateBossProgress()
+            return
+        }
+        startBossGemini(order)
+    }
+
+    // Line me khada agla message khud chalao.
+    private fun processBossQueue() {
+        if (bossBusy || bossStopRequested) return
+        if (pendingBossFinal) {
+            pendingBossFinal = false
+            bossFinalJoin()
+            return
+        }
+        val next = bossQueuedMessages.firstOrNull() ?: return
+        if (bossPendingPlan != null && !isSimpleChat(next)) {
+            bossStatusLabel.text = "Bro, plan ready hai — pakka " +
+                "karo ya Cancel, phir line wala kaam chalega."
+            return
+        }
+        bossQueuedMessages.removeFirst()
+        startBossGemini(next)
+    }
+
+    private fun startBossGemini(order: String) {
         bossOrder = order
         bossFileName = pendingFileName
         bossFileMime = pendingFileMime
         bossFileB64 = pendingFileB64
         clearPendingFile()
-        // Typing dots turant: busy pehle, phir message.
+        // Typing dots turant: busy pehle, phir call.
         bossBusy = true
         bossStreaming = false
         bossStopRequested = false
+        val seq = ++bossCallSeq
         bossStatusLabel.text = "Boss is thinking..."
-        appendBossMessage("user", order +
-            if (bossFileName.isNotEmpty()) "\n[File: " + bossFileName + "]" else "")
         refreshBossActions()
         refreshTabBadges()
+        updateBossProgress()
         // Aam baat ("hi", chhota sawaal): tez model, chhota prompt,
         // jawab tukdo me (streaming). Bada kaam: best model + plan.
         val simple = bossFileName.isEmpty() && isSimpleChat(order)
@@ -4057,16 +4187,17 @@ class MainActivity : Activity() {
         val fileB64 = bossFileB64
         var streamIndex = -1
         var lastStreamUi = 0L
-        Thread {
+        val thread = Thread {
             val result = geminiCall(prompt, fileName, fileMime, fileB64,
                 fastChat = fastMode,
                 onPartial = if (!simple) null else { partial0 ->
                     val partial = bossTruthGuard(partial0)
                     val now = System.currentTimeMillis()
-                    if (now - lastStreamUi > 150) {
+                    if (now - lastStreamUi > 120) {
                         lastStreamUi = now
                         runOnUiThread {
-                            if (bossStopRequested) return@runOnUiThread
+                            if (seq != bossCallSeq || bossStopRequested)
+                                return@runOnUiThread
                             bossStreaming = true
                             if (streamIndex < 0) {
                                 appendBossMessage("boss", partial)
@@ -4079,13 +4210,13 @@ class MainActivity : Activity() {
                     }
                 })
             runOnUiThread {
+                if (seq != bossCallSeq) return@runOnUiThread
                 bossBusy = false
                 bossStreaming = false
+                geminiThread = null
                 refreshBossCard()
                 refreshTabBadges()
                 if (bossStopRequested) {
-                    bossStatusLabel.text = "Stopped."
-                    appendBossMessage("system", "Stopped.")
                     refreshBossActions()
                     return@runOnUiThread
                 }
@@ -4094,6 +4225,7 @@ class MainActivity : Activity() {
                     appendBossMessage("error", result.errorMsg)
                     notifyUser("Boss could not reply", result.errorMsg)
                     refreshBossActions()
+                    processBossQueue()
                     return@runOnUiThread
                 }
                 bossStatusLabel.text = "Boss replied · " + result.model +
@@ -4112,8 +4244,12 @@ class MainActivity : Activity() {
                 } else {
                     handleBossReply(result.text)
                 }
+                updateBossProgress()
+                processBossQueue()
             }
-        }.start()
+        }
+        geminiThread = thread
+        thread.start()
     }
 
     // Aam baat pehchano: salaam/chhota sawaal, kaam wala shabd nahi.
@@ -4158,8 +4294,20 @@ class MainActivity : Activity() {
                 if (emp.paused) " · paused" else ""
         }
         return "WHO YOU ARE: You are the BOSS (Gemini), the brain of " +
-            "this team. Talk short, clear and in the user's own " +
-            "language. No confusing or strange talk.\n" +
+            "this team. Your style is like MH11, the user's own " +
+            "helper: bro-wali Hinglish, short and clear, like a " +
+            "brother talking to a brother (\"bro\", \"ho gaya\", " +
+            "\"kar raha hu\"). You are NOT MH11 and never claim " +
+            "you are MH11 — only your style is like his. First " +
+            "understand the work, then plan. If a problem comes, " +
+            "tell it at once, never hide it, and say what you are " +
+            "doing about it. Keep telling progress yourself so " +
+            "the user never has to ask again and again. Never " +
+            "lie. If you make a mistake, say sorry plainly and " +
+            "fix it. Lead the team like a leader: split the work, " +
+            "watch everyone, give the full account at the end. " +
+            "Quality first, speed after. No confusing or strange " +
+            "talk.\n" +
             "WHAT YOU DO: understand the order, make a plan, split " +
             "work (workers make raw parts, the Manager makes one " +
             "final file), show a plan card, watch progress, show " +
@@ -4340,6 +4488,7 @@ class MainActivity : Activity() {
                 "workers and make one final file for this order: " + bossOrder
         }
         bossPendingPlan = plan
+        bossWorkOrder = bossOrder
         val sb = StringBuilder()
         if (reply.isNotBlank()) {
             sb.append(bossTruthGuard(reply)).append("\n\n")
@@ -4380,6 +4529,14 @@ class MainActivity : Activity() {
 
     private fun confirmBossPlan() {
         val plan = bossPendingPlan ?: return
+        if (busy && (flowStage == "boss_working" ||
+                flowStage == "boss_manager")) {
+            bossStatusLabel.text = "Bro, pehla kaam peeche chal " +
+                "raha hai. Plan ready rakha hai — woh khatm hote " +
+                "hi \"Send plan to workers\" dabana."
+            updateBossProgress()
+            return
+        }
         bossPendingPlan = null
         workerReplies.clear()
         finalReplyText = ""
@@ -4475,7 +4632,8 @@ class MainActivity : Activity() {
         sb.append("render, edit, make files. The BOSS planned this work ")
         sb.append("and workers made the raw parts. Now edit/render/join ")
         sb.append("all these parts and make ONE final file.\n\n")
-        sb.append("User's real order:\n").append(bossOrder).append("\n\n")
+        sb.append("User's real order:\n")
+        sb.append(bossWorkOrder.ifEmpty { bossOrder }).append("\n\n")
         sb.append("Boss order for you (final assembly):\n")
         sb.append(bossManagerTask).append("\n\n")
         sb.append("Raw parts from workers (replies and file info):\n")
@@ -4542,17 +4700,29 @@ class MainActivity : Activity() {
             refreshBossActions()
             return
         }
+        if (bossBusy) {
+            // User Boss se baat kar raha hai: final jawab uske baad
+            // khud aayega, baat beech me nahi kategi.
+            pendingBossFinal = true
+            updateBossProgress("Sab reply aa gaya bro — Boss baat " +
+                "khatm karke final jawab dega.")
+            return
+        }
         bossBusy = true
+        bossStopRequested = false
+        val seq = ++bossCallSeq
         bossStatusLabel.text = "All replies received. Boss is joining " +
             "the final answer..."
         refreshBossActions()
+        updateBossProgress()
         val sb = StringBuilder()
         sb.append("You are the BOSS — only the brain, no tools, no ")
         sb.append("ffmpeg. You did not make or join anything yourself; ")
         sb.append("workers made raw parts and the Manager made the ")
         sb.append("final file. Check everything and give the final ")
         sb.append("account. The user's real order was:\n\n")
-        sb.append(bossOrder).append("\n\nWorkers' replies:\n")
+        sb.append(bossWorkOrder.ifEmpty { bossOrder })
+        sb.append("\n\nWorkers' replies:\n")
         for ((empId, reply) in workerReplies) {
             val emp = employeeById(empId)
             sb.append("\n--- ").append(emp?.name ?: "Worker")
@@ -4574,10 +4744,12 @@ class MainActivity : Activity() {
             "account: who did what (workers raw parts, Manager final " +
             "file). Reply with the final answer only, no JSON.")
         val prompt = sb.toString()
-        Thread {
+        val thread = Thread {
             val result = geminiCall(prompt)
             runOnUiThread {
+                if (seq != bossCallSeq) return@runOnUiThread
                 bossBusy = false
+                geminiThread = null
                 flowStage = "none"
                 refreshBossCard()
                 refreshTabBadges()
@@ -4585,7 +4757,6 @@ class MainActivity : Activity() {
                     updateActiveTask("stopped — you stopped it",
                         workerReplies.values.joinToString("\n\n"),
                         terminal = true)
-                    appendBossMessage("system", "Stopped.")
                     bossStatusLabel.text = "Stopped."
                     refreshBossActions()
                     return@runOnUiThread
@@ -4627,8 +4798,12 @@ class MainActivity : Activity() {
                         "Worker replies are in Boss chat.")
                 }
                 refreshBossActions()
+                updateBossProgress()
+                processBossQueue()
             }
-        }.start()
+        }
+        geminiThread = thread
+        thread.start()
     }
 
     // ---------- Approval list ----------
@@ -5420,12 +5595,12 @@ class MainActivity : Activity() {
     }
 
     private fun enqueue(jobs: List<Job>): Boolean {
-        if (busy || updateDownloading) {
-            statusView.text = "Work is running. Let it finish first."
+        if (updateDownloading) {
+            statusView.text = "Update download ho raha hai, thoda ruko."
             return false
         }
         if (signInWebView != null) closeSignIn()
-        stopRequested = false
+        if (!busy && activeJobs.isEmpty()) stopRequested = false
         for (job in jobs) {
             val emp = employeeById(job.employeeId) ?: continue
             queue.add(job)
@@ -5441,12 +5616,12 @@ class MainActivity : Activity() {
         return true
     }
 
-    // "Stop": line me khade kaam ruk jayenge. Jo order bhej diya gaya
-    // hai woh wapas nahi hoga — uska jawab aakar hi flow rukega.
+    // STOP TURANT: queue saaf, chal raha intezaar cancel, app usi
+    // pal free. Jo order ja chuka woh Muse page par chal sakta hai,
+    // wapas nahi aayega — lekin app uska intezaar nahi karegi.
     private fun stopFlow() {
-        if (!busy) {
+        if (!busy && queue.isEmpty() && activeJobs.isEmpty()) {
             if (batchRunning) {
-                // Batch pause par khada hai: poora batch band karo.
                 batchRunning = false
                 batchPaused = false
                 statusView.text = "Batch stopped. " + batchDoneCount +
@@ -5461,8 +5636,35 @@ class MainActivity : Activity() {
         }
         stopRequested = true
         queue.clear()
-        statusView.text = "Stopped. An order already sent will not come " +
-            "back; everything will stop as soon as its reply arrives."
+        activeTokens.clear()
+        for ((_, wd) in activeWatchdogs) handler.removeCallbacks(wd)
+        activeWatchdogs.clear()
+        watchdog?.let { handler.removeCallbacks(it) }
+        watchdog = null
+        for (empId in activeJobs.keys.toList()) evictGateway(empId)
+        activeJobs.clear()
+        activeWebViews.clear()
+        busy = false
+        currentJob = null
+        gatewayWebView = null
+        batchRunning = false
+        batchPaused = false
+        if (flowStage.startsWith("boss_") || flowStage == "planning" ||
+            flowStage == "working" || flowStage == "finalizing") {
+            flowStage = "none"
+            if (activeTaskOpen) {
+                updateActiveTask("stopped — you stopped it",
+                    workerReplies.entries.joinToString("\n\n") { (id, r) ->
+                        (employeeById(id)?.name ?: "Worker") +
+                            "'s reply:\n" + r
+                    }, terminal = true)
+            }
+        }
+        statusView.text = "Stopped. Jo order ja chuka tha woh wapas " +
+            "nahi aayega, lekin app turant free hai."
+        refreshActionStates()
+        refreshBossActions()
+        updateBossProgress("")
     }
 
     private fun evictGateway(employeeId: String) {
@@ -5478,31 +5680,43 @@ class MainActivity : Activity() {
         gatewayCache[emp.id] = webView
         gatewayReady.add(emp.id)
         while (gatewayCache.size > 3) {
-            val oldest = gatewayCache.keys.firstOrNull { it != emp.id } ?: break
+            val oldest = gatewayCache.keys.firstOrNull {
+                it != emp.id && it !in activeJobs
+            } ?: break
             evictGateway(oldest)
         }
     }
 
+    // Dispatcher: alag-alag employee ke kaam EK SAATH chalein (max 3),
+    // taaki sab Muse ka reply jaldi aaye, ek-ek karke intezaar na ho.
+    // Ek hi employee ke do kaam ek saath nahi chalenge.
     private fun processNext() {
-        val job = queue.poll()
-        if (job == null) {
-            busy = false
-            currentJob = null
-            refreshActionStates()
-            onQueueDrained()
-            return
+        while (queue.isNotEmpty() && activeJobs.size < 3) {
+            val idx = queue.indexOfFirst { it.employeeId !in activeJobs }
+            if (idx < 0) break
+            val job = queue.removeAt(idx)
+            val emp = employeeById(job.employeeId)
+            if (emp == null) continue
+            startJob(emp, job)
         }
-        val emp = employeeById(job.employeeId)
-        if (emp == null) {
-            processNext()
-            return
-        }
-        busy = true
+        busy = activeJobs.isNotEmpty() || queue.isNotEmpty()
+        if (!busy) currentJob = null
         refreshActionStates()
+        refreshBossActions()
+        updateBossProgress()
+        if (activeJobs.isEmpty() && queue.isEmpty()) {
+            onQueueDrained()
+            updateBossProgress()
+        }
+    }
+
+    private fun startJob(emp: Employee, job: Job) {
+        busy = true
         currentJob = job
-        currentJobCounted = false
         currentToken++
         val token = currentToken
+        activeJobs[emp.id] = job
+        activeTokens[token] = emp.id
         statusView.text = if (batchRunning) {
             "Batch " + (batchDoneCount + 1) + "/" + batchLines.size +
                 " — " + emp.name + " is receiving the order..."
@@ -5513,51 +5727,69 @@ class MainActivity : Activity() {
             !job.tag.startsWith("profile_")) {
             setBlock(emp.id, emp.name + " — starting...")
         }
+        updateBossProgress()
+        val wd = Runnable {
+            if (activeTokens[token] == emp.id) {
+                evictGateway(emp.id)
+                finishCurrent(emp, emp.name + " — failed\n" +
+                    "No reply in 4 minutes. Check internet and send again.")
+            }
+        }
+        activeWatchdogs[emp.id] = wd
+        handler.postDelayed(wd, 4 * 60 * 1000L)
 
         val cached = gatewayCache[emp.id]
         if (cached != null && emp.id in gatewayReady) {
             gatewayWebView = cached
+            activeWebViews[emp.id] = cached
             cached.addJavascriptInterface(Bridge(emp.id, token), "AndroidBridge")
-            watchdog?.let { handler.removeCallbacks(it) }
-            val wd = Runnable {
-                if (token == currentToken) {
-                    evictGateway(emp.id)
-                    finishCurrent(emp, emp.name + " — failed\n" +
-                        "No reply in 4 minutes. Check internet and send again.")
-                }
-            }
-            watchdog = wd
-            handler.postDelayed(wd, 4 * 60 * 1000L)
-            injectGateway(emp, job, token, cached = true)
+            injectGateway(emp, job, token, cached, cached = true)
             return
         }
         val webView = createWebView(emp, hiddenHolder)
         if (webView == null) {
+            activeJobs.remove(emp.id)
+            activeTokens.remove(token)
+            activeWatchdogs.remove(emp.id)?.let {
+                handler.removeCallbacks(it) }
             emp.status = STATUS_UNKNOWN
             saveEmployees()
             refreshList()
             if (job.tag == "approval_check") {
-                approvalStates[emp.id] = "not checked — separate account cannot be created"
+                approvalStates[emp.id] =
+                    "not checked — separate account cannot be created"
                 refreshApprovalList()
             } else {
-                setBlock(emp.id, emp.name + " — failed\nA separate account cannot be created on this phone. " +
+                setBlock(emp.id, emp.name + " — failed\nA separate " +
+                    "account cannot be created on this phone. " +
                     "Update the phone's browser part.")
             }
-            if (activeTaskOpen && job.tag != "approval_check" && !job.probeOnly) {
-                taskFailCount++
+            if (job.tag == "worker") {
+                workerReplies[emp.id] = "Failed — separate account " +
+                    "cannot be created on this phone."
             }
-            processNext()
+            if (job.tag == "manager") {
+                managerReply = "Failed — separate account cannot " +
+                    "be created on this phone."
+            }
+            if (activeTaskOpen && job.tag != "approval_check" &&
+                !job.probeOnly && !job.counted) {
+                taskFailCount++
+                job.counted = true
+            }
             return
         }
         gatewayWebView = webView
+        activeWebViews[emp.id] = webView
         webView.addJavascriptInterface(Bridge(emp.id, token), "AndroidBridge")
         var injected = false
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
                 flushCookies(emp)
-                if (!injected && token == currentToken && url.startsWith(GATEWAY_PAGE)) {
+                if (!injected && activeTokens[token] == emp.id &&
+                    url.startsWith(GATEWAY_PAGE)) {
                     injected = true
-                    injectGateway(emp, job, token)
+                    injectGateway(emp, job, token, webView)
                 }
             }
 
@@ -5566,27 +5798,19 @@ class MainActivity : Activity() {
                 request: WebResourceRequest,
                 error: WebResourceError
             ) {
-                if (request.isForMainFrame && token == currentToken) {
+                if (request.isForMainFrame &&
+                    activeTokens[token] == emp.id) {
                     evictGateway(emp.id)
                     finishCurrent(emp, emp.name + " — failed\n" +
                         "Could not reach Muse. Try again.")
                 }
             }
         }
-        watchdog?.let { handler.removeCallbacks(it) }
-        val wd = Runnable {
-            if (token == currentToken) {
-                evictGateway(emp.id)
-                finishCurrent(emp, emp.name + " — failed\n" +
-                    "No reply in 4 minutes. Check internet and send again.")
-            }
-        }
-        watchdog = wd
-        handler.postDelayed(wd, 4 * 60 * 1000L)
         webView.loadUrl(GATEWAY_PAGE)
     }
 
     private fun injectGateway(emp: Employee, job: Job, token: Int,
+                              webView: WebView,
                               cached: Boolean = false) {
         val bundle = gatewayBundle ?: try {
             assets.open("gateway.js").bufferedReader().use { it.readText() }
@@ -5596,7 +5820,6 @@ class MainActivity : Activity() {
                 "not found. Install the new version of the app and try.")
             return
         }
-        val webView = gatewayWebView ?: return
         statusView.text = emp.name + ": " + when {
             job.tag == "approval_check" -> "Checking approvals..."
             job.tag == "login_check" -> "Checking sign-in..."
@@ -5626,7 +5849,7 @@ class MainActivity : Activity() {
             webView.evaluateJavascript(script, null)
         } else {
             webView.evaluateJavascript(bundle) {
-                if (token == currentToken) {
+                if (activeTokens[token] == emp.id) {
                     cacheGateway(emp, webView)
                     webView.evaluateJavascript(script, null)
                 }
@@ -5636,7 +5859,7 @@ class MainActivity : Activity() {
 
     private fun handleResult(employeeId: String, json: String) {
         val emp = employeeById(employeeId) ?: return
-        val job = currentJob
+        val job = activeJobs[employeeId] ?: currentJob
         lastOutcomeOk = false
         lastOutcomeReply = ""
         try {
@@ -5701,7 +5924,7 @@ class MainActivity : Activity() {
                     lastOutcomeOk = true
                     if (activeTaskOpen && job?.tag != "approval_check") {
                         taskOkCount++
-                        currentJobCounted = true
+                        job?.counted = true
                     }
                     lastOutcomeReply = obj.optString("reply")
                     val filesText = filesTextFrom(obj)
@@ -5800,7 +6023,7 @@ class MainActivity : Activity() {
                 }
                 if (activeTaskOpen && job != null && !job.probeOnly) {
                     taskFailCount++
-                    currentJobCounted = true
+                    job?.counted = true
                 }
                 if (job?.tag == "worker") {
                     workerReplies[emp.id] = "Failed — " +
@@ -5832,7 +6055,7 @@ class MainActivity : Activity() {
             }
             if (activeTaskOpen && job != null && !job.probeOnly) {
                 taskFailCount++
-                currentJobCounted = true
+                job?.counted = true
             }
             if (job?.tag == "worker") workerReplies[emp.id] = "Failed — reply not understood"
             if (job?.tag == "manager") managerReply = "Failed — reply not understood"
@@ -5900,24 +6123,29 @@ class MainActivity : Activity() {
     }
 
     private fun finishCurrent(emp: Employee, blockText: String) {
-        val finishedJob = currentJob
+        val finishedJob = activeJobs.remove(emp.id) ?: currentJob
+        if (finishedJob == null && emp.id !in activeWebViews) return
         if (activeTaskOpen && finishedJob != null && !finishedJob.probeOnly &&
-            finishedJob.tag != "approval_check" && !currentJobCounted &&
+            finishedJob.tag != "approval_check" && !finishedJob.counted &&
             blockText.contains("failed")) {
             taskFailCount++
-            currentJobCounted = true
+            finishedJob.counted = true
         }
-        watchdog?.let { handler.removeCallbacks(it) }
-        watchdog = null
-        currentToken++ // donene callbacks ab ignore honge
-        gatewayWebView?.let {
+        activeWatchdogs.remove(emp.id)?.let { handler.removeCallbacks(it) }
+        val doneTokens = activeTokens.filterValues { it == emp.id }.keys
+        for (t in doneTokens) activeTokens.remove(t)
+        val doneWebView = activeWebViews.remove(emp.id)
+        doneWebView?.let {
             if (gatewayCache[emp.id] !== it) {
                 hiddenHolder.removeView(it)
                 it.destroy()
             }
         }
-        gatewayWebView = null
-        currentJob = null
+        if (gatewayWebView === doneWebView) gatewayWebView = null
+        if (currentJob === finishedJob) {
+            currentJob = activeJobs.values.firstOrNull()
+        }
+        busy = activeJobs.isNotEmpty() || queue.isNotEmpty()
         if (finishedJob?.tag != "approval_check" && blockText.isNotEmpty()) {
             setBlock(emp.id, blockText)
         }
@@ -7912,10 +8140,10 @@ class MainActivity : Activity() {
                     'muse4ai-mobile'
                   );
                   var ack = null;
-                  for (var i = 0; i < 60; i++) {
+                  for (var i = 0; i < 240; i++) {
                     var a = window.__msg.ack(sent.stream);
                     if (a.done) { ack = a; break; }
-                    await sleep(1000);
+                    await sleep(250);
                   }
                   if (ack && ack.ack && ack.ack.sessionId) sessionId = ack.ack.sessionId;
                   if (ack && ack.status && ack.status !== 200) {
@@ -7926,8 +8154,9 @@ class MainActivity : Activity() {
                   progress('Order sent. Waiting for reply...');
                   var lastText = '';
                   var lastFiles = [];
-                  for (var j = 0; j < 60; j++) {
-                    await sleep(3000);
+                  var waitStart = Date.now();
+                  var seenReply = false;
+                  for (var j = 0; Date.now() - waitStart < 180000; j++) {
                     var h = await window.__msg.history(sessionId, 20);
                     if (h.status === 200 && h.history && h.history.turns &&
                         h.history.turns.length) {
@@ -7935,10 +8164,17 @@ class MainActivity : Activity() {
                       var files = turnFiles(turn);
                       if (files.length) lastFiles = files;
                       if (turn.assistant && turn.assistant.text) {
+                        if (!seenReply) {
+                          seenReply = true;
+                          progress('Reply is coming...');
+                        }
                         lastText = turn.assistant.text;
                       }
-                      var doneTurn = (turn.assistant && turn.assistant.final) ||
-                        turn.status === 'completed';
+                      var terminal = ['completed', 'failed', 'cancelled',
+                        'canceled', 'error'].indexOf(turn.status) >= 0;
+                      var doneTurn = (turn.assistant &&
+                          turn.assistant.final) ||
+                        (terminal && (lastText || files.length));
                       if (doneTurn && (lastText || files.length)) {
                         var ch = [];
                         if (turn.choices) {
@@ -7950,7 +8186,15 @@ class MainActivity : Activity() {
                                choices: ch, files: files });
                         return;
                       }
+                      if (terminal && !lastText && !files.length) {
+                        send({ ok: false, step: 'wait',
+                               sessionId: sessionId,
+                               message: 'Muse work ended (' +
+                                 turn.status + ') with no reply' });
+                        return;
+                      }
                     }
+                    await sleep(j < 8 ? 700 : (j < 24 ? 1200 : 2000));
                   }
                   if (lastText || lastFiles.length) {
                     send({ ok: true, sessionId: sessionId, reply: lastText,
