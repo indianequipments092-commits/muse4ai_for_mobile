@@ -1,6 +1,6 @@
 {
-  "versionCode": 18,
-  "versionName": "1.8-fast-bg",
+  "versionCode": 19,
+  "versionName": "1.9-color",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Stop is instant now, work runs in the background while you keep chatting with the Boss, a progress strip below shows what is happening and whose reply is waiting, all workers run together and replies are checked fast so each reply shows as soon as it comes. Boss now talks like MH11: bro-wali Hinglish, short and clear, problems told at once, progress told without asking, never lies. Sign-ins, employees, keys and chats stay."
+  "note": "Muse page now opens in its real colours \u2014 Dark theme no longer makes it black and white. Also: Stop is instant, work runs in the background while you keep chatting with the Boss, a progress strip shows whose reply is waiting, all workers run together and replies are checked fast. Boss talks like MH11: bro-wali Hinglish, short and clear, problems told at once, never lies. Sign-ins, employees, keys and chats stay."
 }

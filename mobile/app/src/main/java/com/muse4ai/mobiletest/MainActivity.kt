@@ -51,6 +51,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
@@ -5370,6 +5371,27 @@ class MainActivity : Activity() {
                 return null
             }
         }
+        // Muse page asal rang me khule: phone/app Dark theme WebView
+        // ko black-white (algorithmic darkening / force dark) na kare.
+        // Sign-in, Open aur Approval — teeno yahi createWebView use
+        // karte hain, isliye teeno par rang sahi rahega.
+        try {
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(
+                    webView.settings, false)
+            }
+        } catch (e: Exception) { }
+        try {
+            @Suppress("DEPRECATION")
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.FORCE_DARK)) {
+                @Suppress("DEPRECATION")
+                WebSettingsCompat.setForceDark(webView.settings,
+                    WebSettingsCompat.FORCE_DARK_OFF)
+            }
+        } catch (e: Exception) { }
+        webView.setBackgroundColor(Color.WHITE)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.databaseEnabled = true

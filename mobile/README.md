@@ -1,4 +1,4 @@
-# Muse Team (1.8-fast-bg)
+# Muse Team (1.9-color)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,13 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.8-fast-bg
+## What is new in 1.9-color
+
+- Muse page (Sign-in, Open, Approval) opens in its real colours:
+  algorithmic darkening and force dark are off for every WebView, so
+  the phone/app Dark theme no longer makes it black and white.
+
+## What was new in 1.8-fast-bg
 
 - **Stop is instant:** tapping Stop cancels the Gemini call and the
   worker wait at once, clears the queue and frees the chat. An order

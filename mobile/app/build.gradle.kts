@@ -26,8 +26,8 @@ android {
         applicationId = "com.muse4ai.mobiletest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.8-fast-bg"
+        versionCode = 19
+        versionName = "1.9-color"
     }
 
     signingConfigs {
