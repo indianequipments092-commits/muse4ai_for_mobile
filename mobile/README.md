@@ -13,8 +13,9 @@ Step 2 me employee layer hai:
   account mix nahi hote. Agar phone ka WebView multi-profile nahi
   deta, app dusra employee jodne se saaf mana kar dega; WebView
   update karna hoga.
-- **Sign-in:** employee chuno → "Sign-in karo" → neeche Muse khulega,
-  uske apne account se login karo, chat wala page aane par
+- **Sign-in:** employee chuno → "Sign-in karo" → Muse poori screen par
+  khulega (upar employee ka naam aur "Sign-in ho gaya, wapas jao" button
+  rahega), uske apne account se login karo, chat wala page aane par
   "Sign-in ho gaya, wapas jao" dabao. Phir "Login check" se pakka kar lo.
   App password kabhi nahi maangta, kabhi store nahi karta.
 - **Order bhejna:** order likho → "Is employee ko bhejo" sirf chune hue

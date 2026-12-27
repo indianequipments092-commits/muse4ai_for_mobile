@@ -68,7 +68,10 @@ class MainActivity : Activity() {
     private lateinit var nameInput: EditText
     private lateinit var orderInput: EditText
     private lateinit var resultView: TextView
+    private lateinit var employeeContainer: LinearLayout
     private lateinit var signInContainer: LinearLayout
+    private lateinit var signInTitle: TextView
+    private lateinit var signInStatus: TextView
     private lateinit var hiddenHolder: FrameLayout
     private var signInWebView: WebView? = null
     private var signInEmployeeId: String? = null
@@ -156,35 +159,43 @@ class MainActivity : Activity() {
         }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        // Do alag full-screen mode: employee screen aur sign-in screen.
+        // Ek time par sirf ek dikhta hai, isliye sign-in wala WebView
+        // kabhi neeche chhoti patti me nahi dabta — woh poori screen
+        // par khulta hai aur aaram se scroll hota hai.
+        val root = FrameLayout(this)
+        val employeeRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+        employeeContainer = employeeRoot
+        root.addView(employeeRoot, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        root.addView(label("Muse4AI Mobile — Employee", 20f, Color.BLACK))
+        employeeRoot.addView(label("Muse4AI Mobile — Employee", 20f, Color.BLACK))
         statusView = label("")
-        root.addView(statusView)
+        employeeRoot.addView(statusView)
 
-        root.addView(label("Employee list (tap karke chuno):"))
+        employeeRoot.addView(label("Employee list (tap karke chuno):"))
         listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val listScroll = ScrollView(this).apply { addView(listContainer) }
-        root.addView(listScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
+        employeeRoot.addView(listScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(132)))
 
         nameInput = EditText(this).apply {
             hint = "Naye employee ka naam, jese MH12"
             setSingleLine(true)
         }
-        root.addView(nameInput)
-        root.addView(row(
+        employeeRoot.addView(nameInput)
+        employeeRoot.addView(row(
             button("Employee jodo") { addEmployee() },
             button("Naam badlo") { renameSelected() }
         ))
-        root.addView(row(
+        employeeRoot.addView(row(
             button("Sign-in karo") { openSignIn() },
             button("Login check") { queueProbe() }
         ))
-        root.addView(row(
+        employeeRoot.addView(row(
             button("Nayi chat") { resetChat() },
             button("Employee hatao") { confirmRemove() }
         ))
@@ -193,8 +204,8 @@ class MainActivity : Activity() {
             hint = "Order likho, jese: aaj ka kaam batao"
             minLines = 2
         }
-        root.addView(orderInput)
-        root.addView(row(
+        employeeRoot.addView(orderInput)
+        employeeRoot.addView(row(
             button("Is employee ko bhejo") { sendToSelected() },
             button("Sabko bhejo") { sendToAll() }
         ))
@@ -207,21 +218,30 @@ class MainActivity : Activity() {
             text = "Jawab yaha aayega."
         }
         val resultScroll = ScrollView(this).apply { addView(resultView) }
-        root.addView(resultScroll, LinearLayout.LayoutParams(
+        employeeRoot.addView(resultScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         signInContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             visibility = View.GONE
         }
+        signInTitle = label("Sign-in", 20f, Color.BLACK)
+        signInContainer.addView(signInTitle)
+        signInStatus = label(
+            "Apne Muse account se login karo. Chat wala page aane par " +
+                "\"Sign-in ho gaya, wapas jao\" dabao.")
+        signInContainer.addView(signInStatus)
         signInContainer.addView(button("Sign-in ho gaya, wapas jao") { closeSignIn() })
-        root.addView(signInContainer, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f))
+        // Sign-in WebView iske baad judta hai aur bachi hui poori
+        // screen leta hai (createWebView weight 1 deta hai).
+        root.addView(signInContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Gateway wala WebView hamesha chhupa rahega: robots wala lamba
         // text screen par kabhi nahi dikhega.
         hiddenHolder = FrameLayout(this).apply { visibility = View.INVISIBLE }
-        root.addView(hiddenHolder, LinearLayout.LayoutParams(dp(2), dp(2)))
+        employeeRoot.addView(hiddenHolder, LinearLayout.LayoutParams(dp(2), dp(2)))
 
         setContentView(root)
     }
@@ -529,15 +549,16 @@ class MainActivity : Activity() {
                 error: WebResourceError
             ) {
                 if (request.isForMainFrame) {
-                    statusView.text = "Page load nahi hua: " +
+                    signInStatus.text = "Page load nahi hua: " +
                         error.description + " (code " + error.errorCode + ")"
                 }
             }
         }
+        signInTitle.text = emp.name + " ka sign-in"
+        signInStatus.text = "Uske apne Muse account se login karo. " +
+            "Chat wala page aane par \"Sign-in ho gaya, wapas jao\" dabao."
+        employeeContainer.visibility = View.GONE
         signInContainer.visibility = View.VISIBLE
-        statusView.text = emp.name + " ka sign-in: neeche Muse khulega. " +
-            "Uske apne account se login karo, chat wala page aane par " +
-            "\"Sign-in ho gaya, wapas jao\" dabao."
         webView.loadUrl(MUSE_HOME)
     }
 
@@ -551,6 +572,7 @@ class MainActivity : Activity() {
         signInWebView = null
         signInEmployeeId = null
         signInContainer.visibility = View.GONE
+        employeeContainer.visibility = View.VISIBLE
         if (!destroyOnly && emp != null) {
             statusView.text = emp.name + " ka sign-in band. \"Login check\" dabakar " +
                 "pakka kar lo, phir order bhejo."
@@ -600,7 +622,7 @@ class MainActivity : Activity() {
     }
 
     private fun enqueue(jobs: List<Job>) {
-        if (signInContainer.visibility == View.VISIBLE) closeSignIn()
+        if (signInWebView != null) closeSignIn()
         for (job in jobs) {
             val emp = employeeById(job.employeeId) ?: continue
             queue.add(job)
