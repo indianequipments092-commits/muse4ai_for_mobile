@@ -29,6 +29,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
@@ -44,6 +45,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -55,6 +57,12 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -68,6 +76,9 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
+ * 1.1-boss: BOSS (Gemini) upar, Boss chat se plan/confirm/worker/final,
+ * Settings me ek API Keys button ke andar 10 key slot (Keystore bandh),
+ * best model pehle auto-switch, Work sirf task list.
  * Step 6 (0.9-sab): type (Chat/Image/Video), batch, library, asal Muse
  * profile file (Identity/Soul/Memory/Skills), backup ZIP, handle/avatar,
  * pause/resume, ginati, notification, onboarding, icon/naam "Muse Team".
@@ -259,7 +270,29 @@ class MainActivity : Activity() {
     private lateinit var detailMainButton: Button
     private lateinit var detailCheckButton: Button
     private var signInOpenMode = false
-    private lateinit var masterChatButton: Button
+    // Boss (Gemini) state
+    private lateinit var bossCardTitle: TextView
+    private lateinit var bossCardSub: TextView
+    private lateinit var bossContainer: LinearLayout
+    private lateinit var bossMessages: LinearLayout
+    private lateinit var bossScroll: ScrollView
+    private lateinit var bossInput: EditText
+    private lateinit var bossFileLabel: TextView
+    private lateinit var bossStatusLabel: TextView
+    private lateinit var bossActionContainer: LinearLayout
+    private lateinit var bossStopButton: Button
+    private lateinit var bossSendButton: Button
+    private lateinit var apiKeysContainer: LinearLayout
+    private lateinit var apiKeysList: LinearLayout
+    private lateinit var apiKeysSummary: TextView
+    private var bossBusy = false
+    private var bossStopRequested = false
+    private var bossPendingPlan: List<Pair<String, String>>? = null
+    private var bossOrder = ""
+    private var bossFileName = ""
+    private var bossFileMime = ""
+    private var bossFileB64 = ""
+    private val bossChat = mutableListOf<Pair<String, String>>()
     private val themeButtons = LinkedHashMap<String, Button>()
     private var currentTheme = "4"
     // Connect cache: employee ka gateway page zinda rakho, har order
@@ -302,6 +335,10 @@ class MainActivity : Activity() {
                 if (token != currentToken) return@runOnUiThread
                 val emp = employeeById(employeeId) ?: return@runOnUiThread
                 statusView.text = emp.name + ": " + message
+                if (flowStage == "boss_working" &&
+                    ::bossStatusLabel.isInitialized) {
+                    bossStatusLabel.text = emp.name + ": " + message
+                }
                 setBlock(employeeId, emp.name + " — " + message)
             }
         }
@@ -326,6 +363,7 @@ class MainActivity : Activity() {
         loadEmployees()
         loadTasks()
         loadApprovalStates()
+        loadBossChat()
         currentTab = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getString(KEY_TAB, "kaam") ?: "kaam"
         createNotificationChannel()
@@ -334,12 +372,8 @@ class MainActivity : Activity() {
         refreshApprovalList()
         refreshHistory()
         showTab(currentTab)
-        statusView.text = when {
-            employees.size == 1 && employees[0].profileName == null ->
-                "First employee is ready — your first sign-in is in this one.\n" +
-                    "Write an order in Work, or add a new employee in Team."
-            else -> "Pick an employee, sign in, then send an order."
-        }
+        statusView.text = "Tap BOSS in Team and tell the Boss your work. " +
+            "The Boss will assign it to your workers."
         if (!multiProfileSupported) {
             statusView.text = statusView.text.toString() +
                 "\nNote: this phone cannot keep a second account separate, " +
@@ -540,19 +574,18 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setPadding(dp(4), dp(2), dp(4), dp(10))
         }
-        val head = button("▸  " + title, track = false) {
-            val open = inner.visibility != View.VISIBLE
-            inner.visibility = if (open) View.VISIBLE else View.GONE
-        }
+        val head = button(title, track = false,
+            iconRes = R.drawable.ic_chevron_right) { }
         head.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         head.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         head.setTextColor(colAccent)
-        // Title ka nishan khulne par badle: dusra listener nahi, wahi
-        // button apna text khud badalta hai.
         head.setOnClickListener {
             val open = inner.visibility != View.VISIBLE
             inner.visibility = if (open) View.VISIBLE else View.GONE
-            head.text = (if (open) "▾  " else "▸  ") + title
+            head.setCompoundDrawables(
+                icon(if (open) R.drawable.ic_chevron_down
+                    else R.drawable.ic_chevron_right, colAccent, 18),
+                null, null, null)
         }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -795,7 +828,7 @@ class MainActivity : Activity() {
         val ruke = approvalStates.values.count { it.contains("stuck", true) || it.contains("waiting", true) }
         val labels = mapOf(
             "team" to "Team",
-            "kaam" to if (busy) "Work ●" else "Work",
+            "kaam" to if (busy || bossBusy) "Work (running)" else "Work",
             "approval" to if (ruke > 0) "Approval ($ruke)" else "Approval",
             "settings" to "Settings"
         )
@@ -834,47 +867,93 @@ class MainActivity : Activity() {
         mainRoot.addView(tabContent, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // ---- TEAM tab: sirf card list + naya employee ----
+        // ---- TEAM tab: upar BOSS card, neeche workers ----
         val (teamScroll, teamRoot) = tabPage()
         teamRoot.addView(sectionTitle("Team"))
-        teamRoot.addView(label("Tap an employee to open their page."))
-        masterChatButton = button("Chat with Master", primary = true,
-            iconRes = R.drawable.ic_send) { chatWithMaster() }
-        masterChatButton.textSize = 17f
-        masterChatButton.minHeight = dp(58)
-        teamRoot.addView(row(masterChatButton))
-        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        teamRoot.addView(listContainer)
-        teamRoot.addView(sectionTitle("New employee"))
-        nameInput = input("Name, e.g. MH12", single = true)
-        teamRoot.addView(nameInput)
-        teamRoot.addView(row(button("Add employee", primary = true) { addEmployee() }))
-        tabContent.addView(teamScroll, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        tabPages["team"] = teamScroll
-
-        // ---- KAAM tab: Order | Batch | Library sub-tab ----
-        val (kaamScroll, kaamRoot) = tabPage()
-        kaamRoot.addView(sectionTitle("Work"))
-        kaamRoot.addView(segmented(
-            listOf("order" to "Order", "batch" to "Batch", "library" to "Library"),
-            kaamSubButtons, { kaamSubTab }) { showWorkSub(it) })
-
-        // Order hissa: setup guide (setup adhoora ho to) + bada dabba
-        // + ek bada main button. Baaki sab chhota/band hisse me.
-        orderSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val bossCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = cardBackground(colAccentSoft, colAccent, 2)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openBossChat() }
+        }
+        val crownView = ImageView(this).apply {
+            setImageDrawable(icon(R.drawable.ic_crown, Color.WHITE, 30))
+            setPadding(dp(13), dp(13), dp(13), dp(13))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(colAccent)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+        }
+        bossCard.addView(crownView)
+        val bossTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bossCardTitle = label("BOSS", 22f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(2))
+        }
+        bossTexts.addView(bossCardTitle)
+        bossCardSub = label("Gemini Boss", 15f, colMuted).apply {
+            setPadding(0, 0, 0, 0)
+        }
+        bossTexts.addView(bossCardSub)
+        bossCard.addView(bossTexts)
+        val bossChevron = ImageView(this).apply {
+            setImageDrawable(icon(R.drawable.ic_chevron_right, colAccent, 24))
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        }
+        bossCard.addView(bossChevron)
+        val bossLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        bossLp.topMargin = dp(6)
+        bossLp.bottomMargin = dp(6)
+        teamRoot.addView(bossCard, bossLp)
+        teamRoot.addView(label("Tap BOSS to chat and give work. " +
+            "The Boss assigns work to your workers below."))
         setupGuideContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBackground(colAccentSoft, colBorder)
             setPadding(dp(16), dp(10), dp(16), dp(14))
             visibility = View.GONE
         }
-        orderSection.addView(setupGuideContainer)
+        teamRoot.addView(setupGuideContainer)
+        teamRoot.addView(sectionTitle("Workers"))
+        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        teamRoot.addView(listContainer)
+        val addWorkerBox = collapsible(teamRoot, "Add worker")
+        nameInput = input("Name, e.g. MH12", single = true)
+        addWorkerBox.addView(nameInput)
+        addWorkerBox.addView(row(button("Add worker", primary = true,
+            iconRes = R.drawable.ic_add) { addEmployee() }))
+        tabContent.addView(teamScroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabPages["team"] = teamScroll
+
+        // ---- WORK tab: sirf task list, order Boss chat se ----
+        val (kaamScroll, kaamRoot) = tabPage()
+        kaamRoot.addView(sectionTitle("Work"))
+        kaamRoot.addView(label("All your work in one list. " +
+            "To give new work, chat with the BOSS in the Team tab."))
+        val bossWorkButton = button("Chat with BOSS", primary = true,
+            iconRes = R.drawable.ic_crown) { openBossChat() }
+        bossWorkButton.textSize = 17f
+        bossWorkButton.minHeight = dp(58)
+        kaamRoot.addView(row(bossWorkButton))
+
+        // Order hissa: setup guide (setup adhoora ho to) + bada dabba
+        // + ek bada main button. Baaki sab chhota/band hisse me.
+        // Purana order hissa ab screen par nahi hai (order Boss chat se
+        // jata hai); views sirf purane flow ke liye bane rehte hain.
+        orderSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         masterLabel = label("", 16f, colInk)
         orderSection.addView(masterLabel)
-        orderSection.addView(row(
-            button("Chat with Master") { chatWithMaster() }
-        ))
         orderInput = input("Write your order, e.g. tell me today's work", minL = 3)
         orderInput.textSize = 17f
         orderSection.addView(orderInput)
@@ -957,7 +1036,6 @@ class MainActivity : Activity() {
         ))
         val jawabMore = collapsible(orderSection, "More answer options")
         jawabMore.addView(row(button("Save final as .txt") { saveFinalTxt() }))
-        kaamRoot.addView(orderSection)
 
         // Batch hissa
         batchSection = LinearLayout(this).apply {
@@ -968,7 +1046,7 @@ class MainActivity : Activity() {
             "Batch: many orders in one list, run one by one automatically."))
         batchSection.addView(label(
             "Write one order per line. Maximum 100 orders, " +
-                "each up to 2000 characters. The type chosen in Order (Chat/Image/Video) will apply."))
+                "each up to 2000 characters."))
         batchInput = input("One order per line", minL = 5)
         batchSection.addView(batchInput)
         batchSection.addView(row(
@@ -979,9 +1057,8 @@ class MainActivity : Activity() {
         batchSection.addView(batchCheckLabel)
         batchSection.addView(label("Send orders to?"))
         batchSection.addView(segmented(
-            listOf("selected" to "Selected employee",
-                "master" to "Master (direct, no plan)",
-                "all" to "All"),
+            listOf("selected" to "Selected worker",
+                "all" to "All workers"),
             batchTargetButtons, { batchTarget }) { batchTarget = it })
         val batchStartButton = button("Start batch", primary = true,
             iconRes = R.drawable.ic_send) { startBatch() }
@@ -1001,7 +1078,9 @@ class MainActivity : Activity() {
         batchRetryButton = button("Retry failed", track = false) { retryFailedBatch() }
         batchRetryButton.visibility = View.GONE
         batchSection.addView(row(batchRetryButton))
-        kaamRoot.addView(batchSection)
+        val batchBox = collapsible(kaamRoot, "Batch (many orders in one list)")
+        batchBox.addView(batchSection)
+        batchSection.visibility = View.VISIBLE
 
         // Library hissa
         librarySection = LinearLayout(this).apply {
@@ -1009,7 +1088,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         librarySection.addView(label(
-            "Library: all past work in one place. Starred work stays on top."))
+            "Search and filter the work list below. Starred work stays on top."))
         librarySearchInput = input("Search past work", single = true)
         librarySearchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1024,9 +1103,11 @@ class MainActivity : Activity() {
             libraryFilter = it
             refreshHistory()
         })
+        val libraryBox = collapsible(kaamRoot, "Library (search and filter)")
+        libraryBox.addView(librarySection)
+        librarySection.visibility = View.VISIBLE
         historyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        librarySection.addView(historyContainer)
-        kaamRoot.addView(librarySection)
+        kaamRoot.addView(historyContainer)
 
         tabContent.addView(kaamScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1050,22 +1131,29 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["approval"] = approvalScroll
 
-        // ---- SETTINGS tab: chhoti saaf list ----
+        // ---- SETTINGS tab: API Keys, Theme, Update, Guide ----
         val (settingsScroll, settingsRoot) = tabPage()
         settingsRoot.addView(sectionTitle("Settings"))
+        val apiKeysButton = button("API Keys", track = false, primary = true,
+            iconRes = R.drawable.ic_key) { openApiKeys() }
+        apiKeysButton.textSize = 18f
+        apiKeysButton.minHeight = dp(62)
+        settingsRoot.addView(row(apiKeysButton))
+        apiKeysSummary = label("Gemini · 0 of 10 ready")
+        settingsRoot.addView(apiKeysSummary)
         settingsRoot.addView(label("Version: " + appVersionName() +
             " — the app will tell you when a new version comes."))
         settingsRoot.addView(row(
-            button("Check for updates", primary = true) { checkForUpdate(manual = true) }
-        ))
-        notifToggleButton = button("", track = false) { toggleNotifications() }
-        settingsRoot.addView(row(notifToggleButton))
-        refreshNotifToggle()
-        settingsRoot.addView(row(
-            button("Allow notifications", track = false) { askNotifPermission(force = true) }
+            button("Check for updates", iconRes = R.drawable.ic_refresh) {
+                checkForUpdate(manual = true)
+            }
         ))
         settingsRoot.addView(sectionTitle("Theme"))
-        settingsRoot.addView(label("Pick the app look. It changes at once."))
+        settingsRoot.addView(label("Pick the app look. It changes at once.").apply {
+            setCompoundDrawables(icon(R.drawable.ic_theme, colAccent, 18),
+                null, null, null)
+            compoundDrawablePadding = dp(8)
+        })
         settingsRoot.addView(segmented(
             listOf("4" to "4 Clean White", "1" to "1 Black Glass",
                 "3" to "3 Royal Gold"),
@@ -1077,14 +1165,23 @@ class MainActivity : Activity() {
         val guide = collapsible(settingsRoot, "Guide — how to use the app")
         guide.addView(label(GUIDE_TEXT, 15f, colInk))
         val settingsMore = collapsible(settingsRoot, "More")
+        notifToggleButton = button("", track = false,
+            iconRes = R.drawable.ic_bell) { toggleNotifications() }
+        settingsMore.addView(row(notifToggleButton))
+        refreshNotifToggle()
         settingsMore.addView(row(
-            button("Clear history") { confirmClearHistory() }
-                .also { it.setTextColor(colDanger) }
+            button("Allow notifications", track = false) { askNotifPermission(force = true) }
+        ))
+        settingsMore.addView(row(
+            button("Clear history", iconRes = R.drawable.ic_trash) {
+                confirmClearHistory()
+            }.also { it.setTextColor(colDanger) }
         ))
         settingsMore.addView(label(
-            "Each employee is a separate Muse account. Sign-ins stay separate, " +
+            "Each worker is a separate Muse account. Sign-ins stay separate, " +
                 "accounts do not mix. The app never asks for your password, " +
-                "and never saves it. The Master is also a signed-in employee."))
+                "and never saves it. Gemini API keys stay only on this phone, " +
+                "locked with the phone keystore, and never go in a backup."))
         tabContent.addView(settingsScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tabPages["settings"] = settingsScroll
@@ -1163,12 +1260,12 @@ class MainActivity : Activity() {
         detailScrollInner.addView(row(detailMainButton))
         detailCheckButton = button("Check sign-in") { queueProbe() }
         detailScrollInner.addView(row(
-            button("Send order to this employee") {
-                showTab("kaam")
-                showWorkSub("order")
+            button("Give work via BOSS", iconRes = R.drawable.ic_crown) {
+                val name = selected()?.name ?: "worker"
                 closeEmployeeDetail()
-                statusView.text = (selected()?.name ?: "Employee") +
-                    " is selected. Write an order and tap \"Send to this employee\"."
+                openBossChat()
+                bossInput.setText("Give " + name + " this work: ")
+                bossInput.setSelection(bossInput.text.length)
             },
             detailCheckButton
         ))
@@ -1189,10 +1286,7 @@ class MainActivity : Activity() {
         pehchan.addView(label("Rename:"))
         detailNameInput = input(single = true)
         pehchan.addView(detailNameInput)
-        pehchan.addView(row(
-            button("Rename") { renameSelected() },
-            button("Make Master") { makeSelectedMaster() }
-        ))
+        pehchan.addView(row(button("Rename") { renameSelected() }))
 
         val profileSection = collapsible(detailScrollInner, "Muse profile file")
         profileSection.addView(label(
@@ -1261,9 +1355,8 @@ class MainActivity : Activity() {
             button("Remove employee") { confirmRemove() }
                 .also { it.setTextColor(colDanger) }
         ))
-        detailContainer.addView(button("Back", track = false) {
-            closeEmployeeDetail()
-        })
+        detailContainer.addView(button("Back", track = false,
+            iconRes = R.drawable.ic_back) { closeEmployeeDetail() })
         root.addView(detailContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -1311,9 +1404,8 @@ class MainActivity : Activity() {
             button("Copy final", iconRes = R.drawable.ic_copy) { copyTaskFinal() },
             button("Share final", iconRes = R.drawable.ic_share) { shareTaskFinal() }
         ))
-        taskContainer.addView(button("Back", track = false) {
-            closeTaskPage()
-        })
+        taskContainer.addView(button("Back", track = false,
+            iconRes = R.drawable.ic_back) { closeTaskPage() })
         root.addView(taskContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -1328,7 +1420,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        signInBackButton = button("‹ Back",
+        signInBackButton = button("Back", iconRes = R.drawable.ic_back,
             track = false, primary = true) { closeSignIn() }
         signInBackButton.minHeight = dp(44)
         signInBackButton.textSize = 15f
@@ -1344,6 +1436,155 @@ class MainActivity : Activity() {
         signInStatus.visibility = View.GONE
         signInContainer.addView(signInStatus)
         root.addView(signInContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- BOSS chat screen ----
+        bossContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+            setBackgroundColor(colBg)
+            visibility = View.GONE
+        }
+        val bossBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val bossBack = button("Back", track = false, primary = true,
+            iconRes = R.drawable.ic_back) { closeBossChat() }
+        bossBack.minHeight = dp(44)
+        bossBack.textSize = 15f
+        bossBar.addView(bossBack, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val bossBarIcon = ImageView(this).apply {
+            setImageDrawable(icon(R.drawable.ic_crown, colAccent, 24))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                leftMargin = dp(10)
+            }
+        }
+        bossBar.addView(bossBarIcon)
+        bossBar.addView(label("BOSS", 19f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(6), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val bossClear = button("Clear", track = false,
+            iconRes = R.drawable.ic_trash) { confirmClearBossChat() }
+        bossClear.minHeight = dp(44)
+        bossClear.textSize = 14f
+        bossBar.addView(bossClear, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bossContainer.addView(bossBar)
+        bossStatusLabel = label("").apply {
+            setCompoundDrawables(icon(R.drawable.ic_chat, colMuted, 16),
+                null, null, null)
+            compoundDrawablePadding = dp(6)
+        }
+        bossContainer.addView(bossStatusLabel)
+        bossMessages = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        bossScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(bossMessages, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        bossContainer.addView(bossScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        bossActionContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        bossContainer.addView(bossActionContainer)
+        bossFileLabel = label("File: none attached. (up to 2 MB)").apply {
+            setCompoundDrawables(icon(R.drawable.ic_file, colMuted, 16),
+                null, null, null)
+            compoundDrawablePadding = dp(6)
+        }
+        bossContainer.addView(bossFileLabel)
+        val bossInputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        val bossAttach = button("", track = false,
+            iconRes = R.drawable.ic_attach) { pickFile() }
+        bossAttach.minHeight = dp(56)
+        bossAttach.contentDescription = "Attach file"
+        bossInputRow.addView(bossAttach, LinearLayout.LayoutParams(
+            dp(58), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6); bottomMargin = dp(6)
+        })
+        bossInput = input("Tell the BOSS your work...", minL = 1)
+        bossInput.maxLines = 5
+        bossInputRow.addView(bossInput, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8); topMargin = dp(6); bottomMargin = dp(6)
+        })
+        bossSendButton = button("Send", track = false, primary = true,
+            iconRes = R.drawable.ic_send) { sendBossMessage() }
+        bossSendButton.minHeight = dp(56)
+        bossInputRow.addView(bossSendButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(8); topMargin = dp(6); bottomMargin = dp(6)
+        })
+        bossContainer.addView(bossInputRow)
+        bossStopButton = button("Stop", track = false,
+            iconRes = R.drawable.ic_stop) { bossStop() }
+        bossStopButton.visibility = View.GONE
+        bossContainer.addView(row(bossStopButton))
+        root.addView(bossContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // ---- API Keys screen ----
+        apiKeysContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+            setBackgroundColor(colBg)
+            visibility = View.GONE
+        }
+        val keysBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val keysBack = button("Back", track = false, primary = true,
+            iconRes = R.drawable.ic_back) { closeApiKeys() }
+        keysBack.minHeight = dp(44)
+        keysBack.textSize = 15f
+        keysBar.addView(keysBack, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val keysBarIcon = ImageView(this).apply {
+            setImageDrawable(icon(R.drawable.ic_key, colAccent, 24))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                leftMargin = dp(10)
+            }
+        }
+        keysBar.addView(keysBarIcon)
+        keysBar.addView(label("API Keys", 19f, colInk).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(6), 0, 0, 0)
+        })
+        apiKeysContainer.addView(keysBar)
+        apiKeysContainer.addView(label(
+            "Add up to 10 Gemini API keys, one from each mail. " +
+                "Get a free key from Google AI Studio (aistudio.google.com). " +
+                "Never send a key in chat or share it with anyone. " +
+                "Keys stay only on this phone, locked with the phone keystore. " +
+                "The best model runs first; when a limit finishes, the app " +
+                "switches to the next best model and the next ready key by itself."))
+        apiKeysList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val keysScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(apiKeysList, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        apiKeysContainer.addView(keysScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(apiKeysContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // ---- Pehli baar of chhoti hidayat ----
@@ -1375,19 +1616,14 @@ class MainActivity : Activity() {
         root.addView(hiddenHolder, FrameLayout.LayoutParams(dp(2), dp(2)))
 
         setContentView(root)
-        showWorkSub("order")
         showTab(currentTab)
         refreshSetupGuide()
     }
 
     private fun showWorkSub(sub: String) {
+        // Work screen par ab sirf task list hai; Batch/Library band
+        // hisso me hain. Purane bulave yahi aakar ruk jate hain.
         kaamSubTab = sub
-        if (::orderSection.isInitialized) {
-            orderSection.visibility = if (sub == "order") View.VISIBLE else View.GONE
-            batchSection.visibility = if (sub == "batch") View.VISIBLE else View.GONE
-            librarySection.visibility = if (sub == "library") View.VISIBLE else View.GONE
-        }
-        refreshSegmented(kaamSubButtons, kaamSubTab)
         if (sub == "library") refreshHistory()
         if (sub == "batch") refreshBatchUi()
     }
@@ -1396,11 +1632,9 @@ class MainActivity : Activity() {
     // Setup done ho jaye to guide gayab — seedha order wala screen.
     private fun refreshSetupGuide() {
         if (!::setupGuideContainer.isInitialized) return
-        val master = employeeById(masterId)
         val anyLogin = employees.any { it.status == STATUS_LOGIN_HAI }
-        val masterReady = master != null && master.status == STATUS_LOGIN_HAI &&
-            !master.paused && workersOf(master).isNotEmpty()
-        if (employees.isNotEmpty() && anyLogin && masterReady) {
+        val hasKey = geminiReadyCount() > 0
+        if (hasKey && employees.isNotEmpty() && anyLogin) {
             setupGuideContainer.visibility = View.GONE
             return
         }
@@ -1412,23 +1646,31 @@ class MainActivity : Activity() {
         })
         fun stepLine(done: Boolean, text: String) {
             setupGuideContainer.addView(label(
-                (if (done) "✓ done — " else "○ left — ") + text,
+                (if (done) "Done — " else "Left — ") + text,
                 15f, if (done) colAccent else colInk).apply {
                 setPadding(0, dp(1), 0, dp(1))
+                setCompoundDrawables(icon(
+                    if (done) R.drawable.ic_check else R.drawable.ic_chevron_right,
+                    if (done) colAccent else colMuted, 16), null, null, null)
+                compoundDrawablePadding = dp(6)
             })
         }
-        stepLine(employees.isNotEmpty(), "1) Add an employee")
-        stepLine(anyLogin, "2) Sign in")
-        stepLine(masterReady, "3) Pick a Master (boss) and keep one worker")
-        stepLine(false, "4) Order do")
+        stepLine(hasKey, "1) Add a Gemini API key (Settings, API Keys)")
+        stepLine(employees.isNotEmpty(), "2) Add a worker")
+        stepLine(anyLogin, "3) Sign in the worker")
+        stepLine(false, "4) Tell the BOSS your work")
         val nextText: String
         val nextAction: () -> Unit
         when {
+            !hasKey -> {
+                nextText = "Add API Key"
+                nextAction = { openApiKeys() }
+            }
             employees.isEmpty() -> {
-                nextText = "Add first employee"
+                nextText = "Add first worker"
                 nextAction = {
                     showTab("team")
-                    nameInput.requestFocus()
+                    statusView.text = "Tap \"Add worker\" below, write a name."
                 }
             }
             !anyLogin -> {
@@ -1440,60 +1682,9 @@ class MainActivity : Activity() {
                     openSignIn()
                 }
             }
-            master == null || master.status != STATUS_LOGIN_HAI -> {
-                val emp = employees.firstOrNull { it.status == STATUS_LOGIN_HAI }
-                if (emp != null) {
-                    nextText = emp.name + " — make Master"
-                    nextAction = {
-                        masterId = emp.id
-                        selectedId = emp.id
-                        saveEmployees()
-                        refreshList()
-                        statusView.text = emp.name + " is now Master."
-                    }
-                } else {
-                    nextText = "Sign in"
-                    nextAction = { showTab("team") }
-                }
-            }
-            master.paused -> {
-                nextText = "Master " + master.name + " is paused — open page"
-                nextAction = { openEmployeeDetail(master) }
-            }
-            employees.size < 2 -> {
-                nextText = "Add second employee (worker)"
-                nextAction = {
-                    showTab("team")
-                    nameInput.requestFocus()
-                    statusView.text = "Write the worker name, tap \"Add employee\", " +
-                        "then sign them in. Then the Master can assign work."
-                }
-            }
             else -> {
-                val worker = employees.firstOrNull {
-                    it.id != master.id && it.status != STATUS_LOGIN_HAI
-                }
-                val pausedWorker = employees.firstOrNull {
-                    it.id != master.id && it.paused
-                }
-                when {
-                    worker != null -> {
-                        nextText = worker.name + " (worker) — sign in"
-                        nextAction = {
-                            selectedId = worker.id
-                            saveEmployees()
-                            openSignIn()
-                        }
-                    }
-                    pausedWorker != null -> {
-                        nextText = pausedWorker.name + " is paused — open page"
-                        nextAction = { openEmployeeDetail(pausedWorker) }
-                    }
-                    else -> {
-                        nextText = "See Team"
-                        nextAction = { showTab("team") }
-                    }
-                }
+                nextText = "Chat with BOSS"
+                nextAction = { openBossChat() }
             }
         }
         val nextButton = button(nextText, track = false, primary = true) { nextAction() }
@@ -1515,18 +1706,19 @@ class MainActivity : Activity() {
     private fun showOnboardingStep() {
         val steps = listOf(
             "Welcome to Muse Team" to
-                "Here you give orders to your Muse team. One employee means " +
-                "one Muse account. First add an employee, then sign them in.",
-            "Master will be the boss" to
-                "Make one employee the Master (boss). Give the big order to the Master — " +
-                "they assign the work and join the final answer.",
-            "Giving orders is easy" to
-                "In Work, write the order, pick a type (Chat/Image/Video), " +
-                "tap \"Send to Master\". See the plan, confirm it, " +
-                "and the final answer will be on top.",
+                "At the top of Team is the BOSS (Gemini). Below are your " +
+                "workers — each worker is one Muse account.",
+            "Add your API key" to
+                "In Settings, tap API Keys and add a free Gemini key from " +
+                "Google AI Studio. You can add up to 10 keys, one from " +
+                "each mail. Never send a key in chat.",
+            "Boss flow in 5 steps" to
+                "1) Tell the BOSS your work in Boss chat. 2) Boss makes a " +
+                "plan. 3) You tap \"Send plan to workers\". 4) Workers do " +
+                "the work. 5) The final answer comes in the same Boss chat.",
             "Ready, let's start" to
-                "The step guide will show the next step. Finished steps " +
-                "get a tick. Let's go to the first step."
+                "Add a key, sign in a worker, then tell the BOSS your work. " +
+                "The step guide in Team shows the next step."
         )
         val step = steps[onboardingStep.coerceIn(0, steps.size - 1)]
         onboardingTitle.text = step.first
@@ -1549,8 +1741,7 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean(KEY_ONBOARDING_DONE, true).apply()
         onboardingContainer.visibility = View.GONE
-        showTab("kaam")
-        showWorkSub("order")
+        showTab("team")
         refreshSetupGuide()
         statusView.text = "Tap the next step in the guide above."
     }
@@ -1588,12 +1779,7 @@ class MainActivity : Activity() {
             detailAvatar = avatarView(emp, 56)
             head.addView(detailAvatar, idx)
         }
-        detailTitle.setCompoundDrawables(
-            if (emp.id == masterId) icon(R.drawable.ic_star, colAccent, 20) else null,
-            null, null, null)
-        detailTitle.compoundDrawablePadding = dp(8)
-        detailTitle.text = emp.name +
-            if (emp.id == masterId) " (Master)" else ""
+        detailTitle.text = emp.name
         val handleLine = if (emp.handle.isEmpty()) "" else handleText(emp) + "\n"
         detailInfo.text = handleLine +
             "Login: " + statusText(emp) +
@@ -1711,14 +1897,23 @@ class MainActivity : Activity() {
             return
         }
         closeTaskPage()
-        showTab("kaam")
-        showWorkSub("order")
-        orderInput.setText(task.order)
-        setOrderType(task.orderType)
         when (task.kind) {
-            "Master order" -> startMasterOrder()
-            "Order to everyone", "Order to all" -> sendToAll()
+            "Master order", "Boss order" -> {
+                openBossChat()
+                bossInput.setText(task.order)
+                bossInput.setSelection(bossInput.text.length)
+                bossStatusLabel.text = "Tap Send to give this work to the Boss again."
+            }
+            "Order to everyone", "Order to all" -> {
+                showTab("kaam")
+                orderInput.setText(task.order)
+                setOrderType(task.orderType)
+                sendToAll()
+            }
             "Batch order" -> {
+                showTab("kaam")
+                orderInput.setText(task.order)
+                setOrderType(task.orderType)
                 if (task.empId.isEmpty()) sendToAll()
                 else {
                     val emp = employeeById(task.empId)
@@ -1731,6 +1926,9 @@ class MainActivity : Activity() {
                 }
             }
             else -> {
+                showTab("kaam")
+                orderInput.setText(task.order)
+                setOrderType(task.orderType)
                 val emp = employeeById(task.empId)
                 if (emp != null) {
                     selectedId = emp.id
@@ -1767,7 +1965,6 @@ class MainActivity : Activity() {
         }
         closeTaskPage()
         showTab("kaam")
-        showWorkSub("order")
         addTask("Follow-up", emp.name, text, emp.id, task.orderType)
         if (!enqueue(listOf(makeJob(emp, text, tag = "direct",
                 orderType = task.orderType)))) {
@@ -1802,7 +1999,6 @@ class MainActivity : Activity() {
                 }
                 closeTaskPage()
                 showTab("kaam")
-                showWorkSub("order")
                 choiceContainer.removeAllViews()
                 addTask("Follow-up", emp.name, choice, emp.id, "Chat")
                 if (!enqueue(listOf(makeJob(emp, choice, tag = "direct")))) {
@@ -1902,21 +2098,19 @@ class MainActivity : Activity() {
         listContainer.removeAllViews()
         if (employees.isEmpty()) {
             listContainer.addView(label(
-                "No employee yet. Write a name below and " +
-                    "tap \"Add employee\" — that is the first step.", 16f, colInk))
+                "No worker yet. Tap \"Add worker\" below, add a name, " +
+                    "then sign them in.", 16f, colInk))
         }
         for (emp in employees) {
-            val isMaster = emp.id == masterId
             val isSelected = emp.id == selectedId
-            // Card par sirf avatar, naam, master nishan, login haal.
+            // Card: avatar, naam, login haal, Open/Sign in button.
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(16), dp(14), dp(16), dp(14))
                 background = cardBackground(
                     if (isSelected) colAccentSoft else colCard,
-                    if (isMaster) colAccent else colBorder,
-                    if (isMaster) 2 else 1)
+                    colBorder, 1)
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { openEmployeeDetail(emp) }
@@ -1924,62 +2118,47 @@ class MainActivity : Activity() {
             card.addView(avatarView(emp, 48))
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), 0, 0, 0)
+                setPadding(dp(14), 0, dp(10), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             texts.addView(label(
                 emp.name + if (isSelected) "  (selected)" else "",
                 18f, colInk).apply {
                 setTypeface(typeface, Typeface.BOLD)
                 setPadding(0, 0, 0, dp(2))
-                if (isMaster) {
-                    setCompoundDrawables(icon(R.drawable.ic_star, colAccent, 18),
-                        null, null, null)
-                    compoundDrawablePadding = dp(8)
-                }
             })
             texts.addView(label(
-                (if (isMaster) "Master  •  " else "") +
-                    "Login: " + statusText(emp) +
+                "Login: " + statusText(emp) +
                     if (emp.paused) "  •  Paused" else ""
             ).apply { setPadding(0, 0, 0, 0) })
             card.addView(texts)
+            // Signed in: sirf Open. Not signed in: sirf Sign in.
+            val openBtn = if (emp.status == STATUS_LOGIN_NAHI) {
+                button("Sign in", track = false, primary = true) {
+                    selectedId = emp.id
+                    saveEmployees()
+                    openSignIn()
+                }
+            } else {
+                button("Open", track = false, primary = true,
+                    iconRes = R.drawable.ic_open) {
+                    selectedId = emp.id
+                    saveEmployees()
+                    openEmployeePage(emp, approvalMode = false, openMode = true)
+                }
+            }
+            openBtn.minHeight = dp(48)
+            openBtn.textSize = 15f
+            card.addView(openBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.bottomMargin = dp(12)
             listContainer.addView(card, lp)
         }
-        if (::masterLabel.isInitialized) {
-            val master = employeeById(masterId)
-            masterLabel.text = when {
-                master == null ->
-                    "No Master chosen. Open an employee in Team and " +
-                        "tap \"Make Master\" (in the Identity section)."
-                master.paused ->
-                    "Master " + master.name + " is paused. In Team, " +
-                        "open their page and resume them."
-                master.status == STATUS_LOGIN_NAHI ->
-                    "Master " + master.name + " is not signed in. In Team, " +
-                        "open their page and sign in."
-                master.status != STATUS_LOGIN_HAI ->
-                    "Master: " + master.name + " — sign-in not sure. " +
-                        "Open their page in Team and tap Check sign-in."
-                else ->
-                    "Master (boss): " + master.name +
-                        (if (master.role.isNotEmpty()) " (" + master.role + ")" else "") +
-                        " — write an order, Master will assign the work."
-            }
-            masterLabel.setCompoundDrawables(
-                if (master == null) null else icon(R.drawable.ic_star, colAccent, 18),
-                null, null, null)
-            masterLabel.compoundDrawablePadding = dp(8)
-        }
-        if (::masterChatButton.isInitialized) {
-            val master = employeeById(masterId)
-            masterChatButton.text = if (master == null) "Chat with Master"
-                else "Chat with Master (" + master.name + ")"
-            masterChatButton.visibility =
-                if (master == null) View.GONE else View.VISIBLE
-        }
+        refreshBossCard()
         refreshSetupGuide()
         refreshActionStates()
     }
@@ -2057,6 +2236,956 @@ class MainActivity : Activity() {
             fileMime = if (attachFile) pendingFileMime else "",
             fileB64 = if (attachFile) pendingFileB64 else "")
 
+    // ---------- BOSS (Gemini) ----------
+
+    private data class GeminiResult(
+        val ok: Boolean, val text: String = "", val model: String = "",
+        val slot: Int = 0, val errorKind: String = "", val errorMsg: String = ""
+    )
+
+    private fun bossPrefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
+
+    private fun refreshBossCard() {
+        if (!::bossCardSub.isInitialized) return
+        val ready = geminiReadyCount()
+        val model = bossPrefs().getString(KEY_GEMINI_MODEL, "") ?: ""
+        bossCardSub.text = "Gemini Boss  •  " +
+            (when {
+                ready > 0 -> "Ready"
+                geminiAddedCount() > 0 -> "Limit finished / check key"
+                else -> "No key"
+            }) +
+            "  •  " + (if (model.isEmpty()) GEMINI_MODELS[0] else model) +
+            "\n" + ready + " of 10 keys ready — tap to chat"
+        if (::apiKeysSummary.isInitialized) {
+            apiKeysSummary.text = "Gemini · " + ready + " of 10 ready"
+        }
+    }
+
+    // Key phone keystore se bandh kar rakho. Asli key kabhi log,
+    // backup ya screen par poori nahi dikhti.
+    private fun geminiSecretKey(): javax.crypto.SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build())
+        return gen.generateKey()
+    }
+
+    private fun encryptGeminiKey(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, geminiSecretKey())
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return "v1:" + Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+            ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+
+    private fun decryptGeminiKey(stored: String): String = try {
+        val parts = stored.split(":")
+        if (parts.size != 3 || parts[0] != "v1") ""
+        else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, geminiSecretKey(),
+                GCMParameterSpec(128, Base64.decode(parts[1], Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)),
+                Charsets.UTF_8)
+        }
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun geminiKeyAt(slot: Int): String {
+        val stored = bossPrefs().getString(KEY_GEMINI_PREFIX + slot, "") ?: ""
+        if (stored.isEmpty()) return ""
+        return decryptGeminiKey(stored)
+    }
+
+    private fun geminiSlotState(slot: Int): String {
+        val prefs = bossPrefs()
+        if ((prefs.getString(KEY_GEMINI_PREFIX + slot, "") ?: "").isEmpty()) {
+            return "empty"
+        }
+        val marked = prefs.getString(KEY_GEMINI_STATE_PREFIX + slot, "") ?: ""
+        if (marked == "wrong") return "wrong"
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        val allLimited = GEMINI_MODELS.all { model ->
+            prefs.getString(KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model, "") == today
+        }
+        return if (allLimited) "limit" else "ready"
+    }
+
+    private fun geminiReadyCount(): Int =
+        (1..10).count { geminiSlotState(it) == "ready" }
+
+    private fun geminiAddedCount(): Int =
+        (1..10).count { geminiSlotState(it) != "empty" }
+
+    private fun markGeminiWrong(slot: Int) {
+        bossPrefs().edit()
+            .putString(KEY_GEMINI_STATE_PREFIX + slot, "wrong").apply()
+    }
+
+    private fun markGeminiLimit(slot: Int, model: String) {
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        bossPrefs().edit()
+            .putString(KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model, today)
+            .apply()
+    }
+
+    private fun geminiLimitedToday(slot: Int, model: String): Boolean {
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        return bossPrefs().getString(
+            KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model, "") == today
+    }
+
+    private fun openApiKeys() {
+        refreshApiKeys()
+        apiKeysContainer.visibility = View.VISIBLE
+    }
+
+    private fun closeApiKeys() {
+        if (::apiKeysContainer.isInitialized) {
+            apiKeysContainer.visibility = View.GONE
+        }
+        refreshBossCard()
+        refreshSetupGuide()
+    }
+
+    private fun refreshApiKeys() {
+        if (!::apiKeysList.isInitialized) return
+        apiKeysList.removeAllViews()
+        for (slot in 1..10) {
+            val state = geminiSlotState(slot)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = cardBackground(colCard, colBorder)
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val keyIcon = ImageView(this).apply {
+                setImageDrawable(icon(R.drawable.ic_key,
+                    if (state == "ready") colAccent else colMuted, 22))
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            }
+            head.addView(keyIcon)
+            head.addView(label("Key " + slot, 17f, colInk).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(8), 0, 0, 0)
+            })
+            card.addView(head)
+            val statusLine = when (state) {
+                "ready" -> "Ready  •  •••••••• saved on this phone"
+                "limit" -> "Limit finished for today  •  •••••••• saved"
+                "wrong" -> "This key looks wrong — edit it or remove it"
+                else -> "Not added"
+            }
+            card.addView(label(statusLine).apply {
+                setCompoundDrawables(icon(
+                    when (state) {
+                        "ready" -> R.drawable.ic_check
+                        "empty" -> R.drawable.ic_add
+                        else -> R.drawable.ic_warning
+                    },
+                    if (state == "ready") colAccent else colMuted, 16),
+                    null, null, null)
+                compoundDrawablePadding = dp(6)
+            })
+            if (state == "empty") {
+                card.addView(row(button("Add / Paste key", track = false,
+                    primary = true, iconRes = R.drawable.ic_add) {
+                    editGeminiKey(slot)
+                }))
+            } else {
+                card.addView(row(
+                    button("Edit", track = false) { editGeminiKey(slot) },
+                    button("Test", track = false,
+                        iconRes = R.drawable.ic_check) { testGeminiKey(slot) },
+                    button("Remove", track = false,
+                        iconRes = R.drawable.ic_trash) {
+                        removeGeminiKey(slot)
+                    }.also { it.setTextColor(colDanger) }
+                ))
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(12)
+            apiKeysList.addView(card, lp)
+        }
+        refreshBossCard()
+    }
+
+    private fun editGeminiKey(slot: Int) {
+        val field = EditText(this).apply {
+            hint = "Paste Gemini API key"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Key " + slot)
+            .setMessage("Paste the Gemini API key from Google AI Studio. " +
+                "It will be saved only on this phone, locked. " +
+                "Never send a key in chat.")
+            .setView(field)
+            .setPositiveButton("Save key") { _, _ ->
+                val key = field.text.toString().trim()
+                if (key.length < 10 || key.contains(" ") ||
+                    key.contains("\n")) {
+                    statusView.text = "That does not look like a key. " +
+                        "Paste the full key and save again."
+                    return@setPositiveButton
+                }
+                try {
+                    bossPrefs().edit()
+                        .putString(KEY_GEMINI_PREFIX + slot,
+                            encryptGeminiKey(key))
+                        .remove(KEY_GEMINI_STATE_PREFIX + slot)
+                        .apply()
+                    statusView.text = "Key " + slot + " saved on this phone. " +
+                        "Tap Test to check it."
+                } catch (e: Exception) {
+                    statusView.text = "Key could not be saved on this phone. " +
+                        "Try again."
+                }
+                refreshApiKeys()
+                refreshSetupGuide()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun removeGeminiKey(slot: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove Key " + slot + "?")
+            .setMessage("This key will leave the phone. You can add it again later.")
+            .setPositiveButton("Yes, remove") { _, _ ->
+                val edit = bossPrefs().edit()
+                    .remove(KEY_GEMINI_PREFIX + slot)
+                    .remove(KEY_GEMINI_STATE_PREFIX + slot)
+                for (model in GEMINI_MODELS) {
+                    edit.remove(KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model)
+                }
+                edit.apply()
+                refreshApiKeys()
+                refreshSetupGuide()
+                statusView.text = "Key " + slot + " removed."
+            }
+            .setNegativeButton("No", null)
+            .show()
+    }
+
+    private fun testGeminiKey(slot: Int) {
+        val key = geminiKeyAt(slot)
+        if (key.isEmpty()) {
+            statusView.text = "Key " + slot + " could not be read. " +
+                "Edit it and paste the key again."
+            return
+        }
+        statusView.text = "Testing Key " + slot + "..."
+        Thread {
+            val result = geminiHttp(
+                "https://generativelanguage.googleapis.com/v1beta/models" +
+                    "?pageSize=1", key, null)
+            runOnUiThread {
+                when {
+                    result.first == 200 -> {
+                        bossPrefs().edit()
+                            .remove(KEY_GEMINI_STATE_PREFIX + slot).apply()
+                        statusView.text = "Key " + slot + " is ready."
+                    }
+                    result.first == 429 -> {
+                        for (model in GEMINI_MODELS) markGeminiLimit(slot, model)
+                        statusView.text = "Key " + slot +
+                            " limit finished for today."
+                    }
+                    result.first == 400 || result.first == 401 ||
+                        result.first == 403 -> {
+                        markGeminiWrong(slot)
+                        statusView.text = "Key " + slot +
+                            " looks wrong. Check it in Google AI Studio " +
+                            "and paste again."
+                    }
+                    else -> statusView.text = "Key " + slot +
+                        " test did not finish (status " + result.first +
+                        "). Check internet and test again."
+                }
+                refreshApiKeys()
+            }
+        }.start()
+    }
+
+    // Gemini REST call. Key header me jati hai, URL/log me kabhi nahi.
+    private fun geminiHttp(url: String, key: String,
+                           bodyJson: String?): Pair<Int, String> {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = URL(url).openConnection() as HttpURLConnection
+            connection.connectTimeout = 15000
+            connection.readTimeout = 120000
+            connection.setRequestProperty("x-goog-api-key", key)
+            if (bodyJson != null) {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use {
+                    it.write(bodyJson.toByteArray(Charsets.UTF_8))
+                }
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream
+                else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            code to text
+        } catch (e: Exception) {
+            -1 to (e.message ?: "internet problem")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun geminiErrorText(body: String): String = try {
+        JSONObject(body).optJSONObject("error")?.optString("message") ?: body
+    } catch (e: Exception) {
+        body
+    }.take(300)
+
+    // Best model pehle, phir agla best; key limit khatm to dusri key.
+    private fun geminiCall(prompt: String, fileName: String = "",
+                           fileMime: String = "",
+                           fileB64: String = ""): GeminiResult {
+        val parts = JSONArray()
+        var fullPrompt = prompt
+        if (fileName.isNotEmpty() && fileB64.isNotEmpty()) {
+            val inlineMime = when {
+                fileMime.startsWith("image/") -> fileMime
+                fileMime == "application/pdf" -> fileMime
+                else -> ""
+            }
+            if (inlineMime.isNotEmpty()) {
+                parts.put(JSONObject().put("inline_data", JSONObject()
+                    .put("mime_type", inlineMime).put("data", fileB64)))
+                fullPrompt += "\n\nAttached file: " + fileName +
+                    " (sent with this message)."
+            } else {
+                val text = try {
+                    String(Base64.decode(fileB64, Base64.DEFAULT),
+                        Charsets.UTF_8).take(100000)
+                } catch (e: Exception) {
+                    ""
+                }
+                fullPrompt += "\n\nAttached file: " + fileName +
+                    "\n--- file text start ---\n" + text +
+                    "\n--- file text end ---"
+            }
+        }
+        parts.put(JSONObject().put("text", fullPrompt))
+        val body = JSONObject()
+            .put("contents", JSONArray().put(
+                JSONObject().put("parts", parts)))
+            .put("generationConfig", JSONObject()
+                .put("temperature", 0.7)
+                .put("maxOutputTokens", 8192))
+            .toString()
+        var sawLimit = false
+        var sawWrong = false
+        var lastError = ""
+        val wrongSlots = mutableSetOf<Int>()
+        for (model in GEMINI_MODELS) {
+            for (slot in 1..10) {
+                if (slot in wrongSlots) continue
+                if (geminiSlotState(slot) != "ready") continue
+                if (geminiLimitedToday(slot, model)) {
+                    sawLimit = true
+                    continue
+                }
+                val key = geminiKeyAt(slot)
+                if (key.isEmpty()) continue
+                val (code, respBody) = geminiHttp(
+                    "https://generativelanguage.googleapis.com/v1beta/models/" +
+                        model + ":generateContent", key, body)
+                if (code == 200) {
+                    val text = try {
+                        val cand = JSONObject(respBody)
+                            .optJSONArray("candidates")?.optJSONObject(0)
+                        val respParts = cand?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        val sb = StringBuilder()
+                        if (respParts != null) {
+                            for (i in 0 until respParts.length()) {
+                                sb.append(respParts.optJSONObject(i)
+                                    ?.optString("text") ?: "")
+                            }
+                        }
+                        sb.toString()
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    if (text.isNotBlank()) {
+                        bossPrefs().edit()
+                            .putString(KEY_GEMINI_MODEL, model).apply()
+                        return GeminiResult(true, text.trim(), model, slot)
+                    }
+                    lastError = "Boss sent an empty reply."
+                    continue
+                }
+                val err = geminiErrorText(respBody)
+                lastError = err
+                when {
+                    code == 429 -> {
+                        sawLimit = true
+                        markGeminiLimit(slot, model)
+                    }
+                    code == 404 -> {
+                        // Model nahi mila: agla best model try hoga.
+                    }
+                    code == 400 && (err.contains("API key", true) ||
+                        err.contains("API_KEY", true)) -> {
+                        sawWrong = true
+                        wrongSlots.add(slot)
+                        markGeminiWrong(slot)
+                    }
+                    code == 401 || code == 403 -> {
+                        sawWrong = true
+                        wrongSlots.add(slot)
+                        markGeminiWrong(slot)
+                    }
+                    else -> {
+                        // Internet/server dikkat: dusri key/model try karo.
+                    }
+                }
+            }
+        }
+        return when {
+            geminiReadyCount() == 0 && sawLimit -> GeminiResult(false,
+                errorKind = "limit",
+                errorMsg = "All keys reached today's limit. " +
+                    "Try tomorrow or add another key.")
+            sawLimit && lastError.isNotEmpty() -> GeminiResult(false,
+                errorKind = "limit",
+                errorMsg = "All keys reached today's limit. " +
+                    "Try tomorrow or add another key.")
+            sawWrong -> GeminiResult(false, errorKind = "wrong",
+                errorMsg = "The saved key looks wrong. Open Settings, " +
+                    "API Keys, and check the key.")
+            else -> GeminiResult(false, errorKind = "fail",
+                errorMsg = "Boss could not reply. Check internet and " +
+                    "try again." +
+                    if (lastError.isNotEmpty()) "\n(" + lastError + ")" else "")
+        }
+    }
+
+    // ---------- Boss chat ----------
+
+    private fun loadBossChat() {
+        val raw = bossPrefs().getString(KEY_BOSS_CHAT, null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val role = o.optString("role")
+                val text = o.optString("text")
+                if (role.isNotEmpty() && text.isNotEmpty()) {
+                    bossChat.add(role to text)
+                }
+            }
+        } catch (e: Exception) {
+            bossChat.clear()
+        }
+        while (bossChat.size > 100) bossChat.removeAt(0)
+    }
+
+    private fun saveBossChat() {
+        val arr = JSONArray()
+        for ((role, text) in bossChat.takeLast(100)) {
+            arr.put(JSONObject().put("role", role).put("text", text))
+        }
+        bossPrefs().edit().putString(KEY_BOSS_CHAT, arr.toString()).apply()
+    }
+
+    private fun appendBossMessage(role: String, text: String) {
+        bossChat.add(role to text)
+        while (bossChat.size > 100) bossChat.removeAt(0)
+        saveBossChat()
+        renderBossChat()
+    }
+
+    private fun renderBossChat() {
+        if (!::bossMessages.isInitialized) return
+        bossMessages.removeAllViews()
+        if (bossChat.isEmpty()) {
+            bossMessages.addView(label(
+                "Tell the BOSS your work. Example: \"Give T2 a script " +
+                    "for a cartoon short\" or give one big order and the " +
+                    "Boss will split it among workers.", 16f, colInk))
+        }
+        for ((role, text) in bossChat) {
+            val bubble = TextView(this).apply {
+                this.text = text
+                textSize = 16f
+                setTextColor(colInk)
+                setLineSpacing(0f, 1.35f)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setTextIsSelectable(true)
+                background = cardBackground(
+                    when (role) {
+                        "user" -> colAccentSoft
+                        "system" -> colBg
+                        else -> colCard
+                    },
+                    if (role == "final") colAccent else colBorder,
+                    if (role == "final") 2 else 1)
+                if (role == "system") {
+                    setTextColor(colMuted)
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(8)
+            lp.gravity = when (role) {
+                "user" -> Gravity.END
+                "system" -> Gravity.CENTER
+                else -> Gravity.START
+            }
+            if (role != "system") {
+                lp.width = (resources.displayMetrics.widthPixels * 0.82).toInt()
+            }
+            bossMessages.addView(bubble, lp)
+        }
+        bossScroll.post { bossScroll.fullScroll(View.FOCUS_DOWN) }
+        refreshBossActions()
+    }
+
+    private fun refreshBossActions() {
+        if (!::bossActionContainer.isInitialized) return
+        bossActionContainer.removeAllViews()
+        if (::bossStopButton.isInitialized) {
+            bossStopButton.visibility =
+                if (bossBusy || busy) View.VISIBLE else View.GONE
+        }
+        if (::bossSendButton.isInitialized) {
+            bossSendButton.isEnabled = !bossBusy && !busy
+            bossSendButton.alpha = if (bossSendButton.isEnabled) 1f else 0.45f
+        }
+        if (geminiReadyCount() == 0 && bossPendingPlan == null) {
+            bossActionContainer.addView(label(
+                if (geminiAddedCount() == 0) {
+                    "No Gemini API key yet. Add a key first, then the Boss can work."
+                } else {
+                    "All keys reached today's limit. " +
+                        "Try tomorrow or add another key."
+                }, 16f, colInk))
+            val addKey = button("Add API Key", track = false, primary = true,
+                iconRes = R.drawable.ic_key) { openApiKeys() }
+            addKey.textSize = 17f
+            addKey.minHeight = dp(58)
+            bossActionContainer.addView(row(addKey))
+            return
+        }
+        val plan = bossPendingPlan
+        if (plan != null) {
+            val sendPlan = button("Send plan to workers", track = false,
+                primary = true, iconRes = R.drawable.ic_send) {
+                confirmBossPlan()
+            }
+            sendPlan.textSize = 17f
+            sendPlan.minHeight = dp(60)
+            bossActionContainer.addView(row(sendPlan))
+            bossActionContainer.addView(row(
+                button("Cancel", track = false) { cancelBossPlan() }))
+            return
+        }
+        if (finalReplyText.isNotBlank() && !bossBusy && !busy) {
+            bossActionContainer.addView(row(
+                button("Copy final", track = false,
+                    iconRes = R.drawable.ic_copy) { copyFinal() },
+                button("Share final", track = false,
+                    iconRes = R.drawable.ic_share) { shareFinal() }
+            ))
+        }
+    }
+
+    private fun openBossChat() {
+        renderBossChat()
+        bossStatusLabel.text = when {
+            geminiReadyCount() > 0 ->
+                "Gemini Boss ready · " + geminiReadyCount() + " of 10 keys ready"
+            geminiAddedCount() > 0 ->
+                "All keys reached today's limit. Try tomorrow or add another key."
+            else -> "No key yet — add a Gemini API key to start."
+        }
+        bossContainer.visibility = View.VISIBLE
+    }
+
+    private fun closeBossChat() {
+        if (::bossContainer.isInitialized) bossContainer.visibility = View.GONE
+        refreshBossCard()
+    }
+
+    private fun confirmClearBossChat() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear Boss chat?")
+            .setMessage("Boss chat history will leave the phone. " +
+                "Work history in the Work tab will stay.")
+            .setPositiveButton("Yes, clear") { _, _ ->
+                bossChat.clear()
+                saveBossChat()
+                renderBossChat()
+            }
+            .setNegativeButton("No", null)
+            .show()
+    }
+
+    private fun bossStop() {
+        bossStopRequested = true
+        if (busy) stopFlow()
+        bossStatusLabel.text = "Stopping... work already sent cannot " +
+            "come back; it will stop when the reply arrives."
+        statusView.text = "Stopped."
+    }
+
+    private fun sendBossMessage() {
+        val order = bossInput.text.toString().trim()
+        if (order.isEmpty()) {
+            bossStatusLabel.text = "Write your work first."
+            return
+        }
+        if (bossBusy || busy || updateDownloading) {
+            bossStatusLabel.text = "Work is running. Let it finish first."
+            return
+        }
+        if (geminiReadyCount() == 0) {
+            appendBossMessage("boss",
+                if (geminiAddedCount() == 0) {
+                    "I need a Gemini API key first. Tap \"Add API Key\" below, " +
+                        "add a key from Google AI Studio, then tell me the work again."
+                } else {
+                    "All keys reached today's limit. " +
+                        "Try tomorrow or add another key."
+                })
+            refreshBossActions()
+            return
+        }
+        if (bossPendingPlan != null) {
+            bossStatusLabel.text = "A plan is waiting. Send it to workers " +
+                "or cancel it first."
+            return
+        }
+        bossInput.text.clear()
+        bossOrder = order
+        bossFileName = pendingFileName
+        bossFileMime = pendingFileMime
+        bossFileB64 = pendingFileB64
+        clearPendingFile()
+        appendBossMessage("user", order +
+            if (bossFileName.isNotEmpty()) "\n[File: " + bossFileName + "]" else "")
+        bossBusy = true
+        bossStopRequested = false
+        bossStatusLabel.text = "Boss is thinking..."
+        refreshBossActions()
+        refreshTabBadges()
+        val prompt = bossPlanPrompt(order)
+        val fileName = bossFileName
+        val fileMime = bossFileMime
+        val fileB64 = bossFileB64
+        Thread {
+            val result = geminiCall(prompt, fileName, fileMime, fileB64)
+            runOnUiThread {
+                bossBusy = false
+                refreshBossCard()
+                refreshTabBadges()
+                if (bossStopRequested) {
+                    bossStatusLabel.text = "Stopped."
+                    appendBossMessage("system", "Stopped.")
+                    refreshBossActions()
+                    return@runOnUiThread
+                }
+                if (!result.ok) {
+                    bossStatusLabel.text = result.errorMsg
+                    appendBossMessage("boss", result.errorMsg)
+                    notifyUser("Boss could not reply", result.errorMsg)
+                    refreshBossActions()
+                    return@runOnUiThread
+                }
+                bossStatusLabel.text = "Boss replied · " + result.model +
+                    " · Key " + result.slot
+                handleBossReply(result.text)
+            }
+        }.start()
+    }
+
+    private fun bossPlanPrompt(order: String): String {
+        val workerLines = employees.joinToString("\n") { emp ->
+            "- " + emp.name +
+                (if (emp.role.isNotEmpty()) " (" + emp.role + ")" else "") +
+                " · " + statusText(emp) +
+                if (emp.paused) " · paused" else ""
+        }
+        val recent = bossChat.takeLast(12).joinToString("\n") { (role, text) ->
+            role + ": " + text.take(600)
+        }
+        return "You are the BOSS of a small team. The user talks to you in " +
+            "a chat. Your workers are Muse accounts; only workers who are " +
+            "signed in and not paused can receive work.\n\n" +
+            "WORKERS:\n" + workerLines + "\n\n" +
+            "RECENT CHAT:\n" + recent + "\n\n" +
+            "USER'S NEW MESSAGE:\n" + order + "\n\n" +
+            "Decide: if this is a normal question or chat, answer directly. " +
+            "If this is work for the workers (including \"give T2 this work\"), " +
+            "make a plan: split the work, one clear complete task per worker, " +
+            "only signed-in not-paused workers, worker name exactly as in the list. " +
+            "If the named worker is paused or not signed in, do not plan; " +
+            "explain that in a chat reply. If no worker is ready, explain that.\n\n" +
+            "Reply ONLY with JSON, no other text. For chat:\n" +
+            "{\"type\":\"chat\",\"reply\":\"your answer\"}\n" +
+            "For work:\n" +
+            "{\"type\":\"plan\",\"reply\":\"short line about the plan\"," +
+            "\"tasks\":[{\"employee\":\"WorkerName\",\"task\":\"clear complete task\"}]}\n" +
+            "Write reply and tasks in the same language as the user's message."
+    }
+
+    private fun handleBossReply(raw: String) {
+        val obj = try {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                JSONObject(raw.substring(start, end + 1))
+            } else null
+        } catch (e: Exception) {
+            null
+        }
+        if (obj == null) {
+            // JSON nahi aaya to seedha chat jawab mano.
+            appendBossMessage("boss", raw)
+            refreshBossActions()
+            return
+        }
+        val type = obj.optString("type")
+        val reply = obj.optString("reply")
+        if (type != "plan") {
+            appendBossMessage("boss",
+                if (reply.isNotBlank()) reply else raw)
+            refreshBossActions()
+            return
+        }
+        val ready = employees.filter {
+            it.status != STATUS_LOGIN_NAHI && !it.paused
+        }
+        val plan = mutableListOf<Pair<String, String>>()
+        val used = mutableSetOf<String>()
+        val arr = obj.optJSONArray("tasks")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val name = item.optString("employee").trim()
+                val task = item.optString("task").trim()
+                if (name.isEmpty() || task.isEmpty()) continue
+                val worker = ready.firstOrNull {
+                    it.name.equals(name, ignoreCase = true)
+                } ?: continue
+                if (!used.add(worker.id)) continue
+                plan.add(worker.id to task)
+            }
+        }
+        if (plan.isEmpty()) {
+            appendBossMessage("boss",
+                (if (reply.isNotBlank()) reply + "\n\n" else "") +
+                    "I could not make a plan for a ready worker. " +
+                    "Check that a worker is signed in and not paused, " +
+                    "then tell me the work again.")
+            refreshBossActions()
+            return
+        }
+        bossPendingPlan = plan
+        val sb = StringBuilder()
+        if (reply.isNotBlank()) sb.append(reply).append("\n\n")
+        sb.append("Plan — who gets what work:")
+        for ((empId, task) in plan) {
+            val emp = employeeById(empId) ?: continue
+            sb.append("\n\n• ").append(emp.name)
+            if (emp.role.isNotEmpty()) sb.append(" (").append(emp.role).append(")")
+            sb.append(":\n").append(task)
+        }
+        sb.append("\n\nTap \"Send plan to workers\" to start. " +
+            "No work will be sent without your OK.")
+        appendBossMessage("plan", sb.toString())
+        addTask("Boss order",
+            "BOSS → " + plan.joinToString(", ") {
+                employeeById(it.first)?.name ?: "worker"
+            }, bossOrder, "", "Chat")
+        updateActiveTask("plan ready — waiting for your OK")
+        bossStatusLabel.text = "Plan is ready. Check it and confirm or cancel."
+        notifyUser("Boss plan ready", "Check the plan in Boss chat.")
+        refreshBossActions()
+    }
+
+    private fun confirmBossPlan() {
+        val plan = bossPendingPlan ?: return
+        bossPendingPlan = null
+        workerReplies.clear()
+        finalReplyText = ""
+        // File worker ko bhi jaye jahan plan me lage: wahi file har
+        // worker ke kaam ke saath jod do.
+        pendingFileName = bossFileName
+        pendingFileMime = bossFileMime
+        pendingFileB64 = bossFileB64
+        val jobs = plan.mapNotNull { (empId, task) ->
+            val emp = employeeById(empId)
+            if (emp == null || emp.paused ||
+                emp.status == STATUS_LOGIN_NAHI) null
+            else makeJob(emp, task, tag = "worker", attachFile = true)
+        }
+        clearPendingFile()
+        if (jobs.isEmpty()) {
+            updateActiveTask("failed — no ready worker in the plan",
+                terminal = true)
+            appendBossMessage("boss",
+                "No ready worker was left in the plan, so work was not sent. " +
+                    "Resume or sign in a worker, then tell me again.")
+            refreshBossActions()
+            return
+        }
+        flowStage = "boss_working"
+        stopRequested = false
+        bossStopRequested = false
+        updateActiveTask("running — work assigned by Boss")
+        appendBossMessage("system", "Plan confirmed. Work sent to " +
+            jobs.size + " worker(s).")
+        bossStatusLabel.text = "Workers are working..."
+        refreshBossActions()
+        if (!enqueue(jobs)) {
+            flowStage = "none"
+            updateActiveTask("failed — work not sent", terminal = true)
+            appendBossMessage("boss",
+                "Work could not be sent. Let running work finish, " +
+                    "then tell me the work again.")
+            refreshBossActions()
+        }
+    }
+
+    private fun cancelBossPlan() {
+        bossPendingPlan = null
+        updateActiveTask("stopped — plan cancelled",
+            "Plan cancelled. No work was sent.", terminal = true)
+        appendBossMessage("system", "Plan cancelled. No work was sent.")
+        bossStatusLabel.text = "Plan cancelled."
+        refreshBossActions()
+    }
+
+    private fun bossFinalJoin() {
+        if (bossStopRequested || stopRequested) {
+            flowStage = "none"
+            val replies = workerReplies.entries.joinToString("\n\n") { (id, r) ->
+                (employeeById(id)?.name ?: "Worker") + "'s reply:\n" + r
+            }
+            updateActiveTask("stopped — you stopped it", replies,
+                terminal = true)
+            appendBossMessage("system",
+                "Stopped. Worker replies are in the Work tab.")
+            bossStatusLabel.text = "Stopped."
+            refreshBossActions()
+            return
+        }
+        if (workerReplies.isEmpty()) {
+            flowStage = "none"
+            updateActiveTask("failed — no worker reply received",
+                terminal = true)
+            appendBossMessage("boss",
+                "No worker reply came. Check sign-in and internet, " +
+                    "then tell me the work again.")
+            refreshBossActions()
+            return
+        }
+        bossBusy = true
+        bossStatusLabel.text = "All replies received. Boss is joining " +
+            "the final answer..."
+        refreshBossActions()
+        val sb = StringBuilder()
+        sb.append("You are the BOSS. The user's real order was:\n\n")
+        sb.append(bossOrder).append("\n\nWorkers' replies:\n")
+        for ((empId, reply) in workerReplies) {
+            val emp = employeeById(empId)
+            sb.append("\n--- ").append(emp?.name ?: "Worker")
+            if (emp != null && emp.role.isNotEmpty()) {
+                sb.append(" (").append(emp.role).append(")")
+            }
+            sb.append(" ---\n").append(reply.take(12000)).append("\n")
+        }
+        sb.append("\nJoin the final answer clearly in one place, in the " +
+            "same language as the order. If a worker failed, complete " +
+            "that part yourself if you can, or clearly say it was not " +
+            "done. At the end give a short account: who did what. " +
+            "Reply with the final answer only, no JSON.")
+        val prompt = sb.toString()
+        Thread {
+            val result = geminiCall(prompt)
+            runOnUiThread {
+                bossBusy = false
+                flowStage = "none"
+                refreshBossCard()
+                refreshTabBadges()
+                if (bossStopRequested) {
+                    updateActiveTask("stopped — you stopped it",
+                        workerReplies.values.joinToString("\n\n"),
+                        terminal = true)
+                    appendBossMessage("system", "Stopped.")
+                    bossStatusLabel.text = "Stopped."
+                    refreshBossActions()
+                    return@runOnUiThread
+                }
+                val filesNote = tasks.firstOrNull { it.id == activeTaskId }
+                    ?.filesText ?: ""
+                if (result.ok) {
+                    finalReplyText = result.text
+                    finalBlock = "BOSS FINAL ANSWER:\n\n" + result.text +
+                        if (filesNote.isEmpty()) "" else "\n\n" + filesNote
+                    renderResults()
+                    updateActiveTask(
+                        if (taskFailCount > 0) "done — some part failed"
+                        else "done", result.text, terminal = true)
+                    appendBossMessage("final",
+                        "Final answer:\n\n" + result.text +
+                            if (filesNote.isEmpty()) ""
+                            else "\n\n" + filesNote)
+                    bossStatusLabel.text = "Done · " + result.model +
+                        " · Key " + result.slot
+                    statusView.text = "Done! Final answer is in Boss chat."
+                    notifyUser("Work completed",
+                        "Boss final answer is ready in Boss chat.")
+                } else {
+                    val joined = workerReplies.entries
+                        .joinToString("\n\n") { (id, r) ->
+                            (employeeById(id)?.name ?: "Worker") +
+                                "'s reply:\n" + r
+                        }
+                    finalReplyText = joined
+                    updateActiveTask("done — some part failed", joined,
+                        terminal = true)
+                    appendBossMessage("final",
+                        result.errorMsg + "\n\nWorker replies:\n\n" + joined)
+                    bossStatusLabel.text = result.errorMsg
+                    notifyUser("Work done, final not joined",
+                        "Worker replies are in Boss chat.")
+                }
+                refreshBossActions()
+            }
+        }.start()
+    }
+
     // ---------- Approval list ----------
 
     private fun refreshApprovalList() {
@@ -2107,23 +3236,6 @@ class MainActivity : Activity() {
         }
         saveApprovalStates()
         refreshTabBadges()
-    }
-
-    private fun chatWithMaster() {
-        val master = employeeById(masterId)
-        when {
-            master == null ->
-                statusView.text = "No Master chosen yet. Open an employee " +
-                    "in Team and tap Make Master."
-            master.status == STATUS_LOGIN_NAHI ->
-                statusView.text = "Master " + master.name +
-                    " is not signed in. Open the Master page and sign in first."
-            else -> {
-                selectedId = master.id
-                saveEmployees()
-                openEmployeePage(master, approvalMode = false, openMode = true)
-            }
-        }
     }
 
     private fun saveApprovalStates() {
@@ -2356,7 +3468,7 @@ class MainActivity : Activity() {
         if (shown.isEmpty()) {
             historyContainer.addView(label(
                 if (tasks.isEmpty()) "No past work yet. " +
-                    "Give the first order in the Order section."
+                    "Give the first work in Boss chat (Team tab, BOSS)."
                 else "No work found for this search/filter."))
             return
         }
@@ -2382,7 +3494,7 @@ class MainActivity : Activity() {
             card.addView(label("To: " + task.target + " • " + task.kind)
                 .apply { setPadding(0, 0, 0, dp(4)) })
             val starButton = button(
-                if (task.favorite) "★ Starred" else "☆ Star",
+                if (task.favorite) "Starred" else "Star",
                 track = false, iconRes = R.drawable.ic_star) {
                 task.favorite = !task.favorite
                 saveTasks()
@@ -2390,7 +3502,7 @@ class MainActivity : Activity() {
             }
             starButton.textSize = 14f
             starButton.minHeight = dp(46)
-            val trashButton = button("Delete", track = false) {
+            val trashButton = button("Delete", track = false, iconRes = R.drawable.ic_trash) {
                 confirmDeleteTask(task)
             }
             trashButton.textSize = 14f
@@ -2452,9 +3564,7 @@ class MainActivity : Activity() {
         refreshList()
         if (::detailContainer.isInitialized &&
             detailContainer.visibility == View.VISIBLE) openEmployeeDetail(emp)
-        statusView.text = emp.name + " is now the Master (boss). " +
-            if (emp.status == STATUS_LOGIN_HAI) "Write the order and tap \"Send to Master\"."
-            else "Finish their sign-in first, then send an order to Master from the Work tab."
+        statusView.text = emp.name + " is saved. Give work from Boss chat."
     }
 
     private fun setRoleSelected() {
@@ -2721,8 +3831,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        signInTitle.text = emp.name +
-            if (emp.id == masterId) " (Master)" else ""
+        signInTitle.text = emp.name
         if (approvalMode || openMode) {
             signInStatus.visibility = View.GONE
         } else {
@@ -2730,7 +3839,7 @@ class MainActivity : Activity() {
             signInStatus.text =
                 "Sign in with this employee's Muse account, then tap Back."
         }
-        signInBackButton.text = "‹ Back"
+        signInBackButton.text = "Back"
         closeEmployeeDetail()
         closeTaskPage()
         employeeContainer.visibility = View.GONE
@@ -3103,7 +4212,7 @@ class MainActivity : Activity() {
                     suppressDrainStatus = true
                     finishCurrent(emp, "")
                 } else if (obj.optBoolean("probeOnly")) {
-                    statusView.text = emp.name + " — signed in ✓ Now you can send " +
+                    statusView.text = emp.name +  — signed in. Now you can send " +
                         "an order, or tap Open."
                     suppressDrainStatus = true
                     finishCurrent(emp, "")
@@ -3358,6 +4467,15 @@ class MainActivity : Activity() {
         currentJob = null
         if (finishedJob?.tag != "approval_check" && blockText.isNotEmpty()) {
             setBlock(emp.id, blockText)
+        }
+        if (flowStage == "boss_working" && finishedJob?.tag == "worker" &&
+            blockText.isNotEmpty()) {
+            appendBossMessage("system", emp.name +
+                if (blockText.contains("failed")) " could not finish."
+                else " finished.")
+            bossStatusLabel.text = emp.name +
+                if (blockText.contains("failed")) " could not finish."
+                else " finished."
         }
         saveEmployees()
         refreshList()
@@ -3655,6 +4773,7 @@ class MainActivity : Activity() {
             return
         }
         when (flowStage) {
+            "boss_working" -> bossFinalJoin()
             "planning" -> {
                 flowStage = "none"
                 val master = employeeById(masterId)
@@ -3961,7 +5080,7 @@ class MainActivity : Activity() {
                     return
                 }
                 targets = listOf(master)
-                targetName = master.name + " (Master, direct)"
+                targetName = master.name
                 empIdForTask = master.id
             }
             "all" -> {
@@ -4123,15 +5242,14 @@ class MainActivity : Activity() {
         batchLabel.text = when {
             batchRunning && batchPaused ->
                 "Batch is paused: " + batchDoneCount + "/" +
-                    batchLines.size + " done. Type: " + selectedOrderType
+                    batchLines.size + " done."
             batchRunning ->
                 "Batch running: " + batchDoneCount + "/" +
-                    batchLines.size + " done. Type: " + selectedOrderType
+                    batchLines.size + " done."
             batchLines.isNotEmpty() ->
                 "Last batch: " + batchDoneCount + "/" + batchLines.size +
                     " done, " + batchOkCount + " correct."
-            else -> "Batch is not running yet. Type: " + selectedOrderType +
-                " (change it in the Order section)"
+            else -> "Batch is not running yet. Choose a list and start."
         }
         if (::batchPauseButton.isInitialized) {
             batchPauseButton.text =
@@ -4250,7 +5368,7 @@ class MainActivity : Activity() {
                 val verified = obj.optBoolean("verified")
                 val msg = if (verified) {
                     path + " saved to Muse and read back to " +
-                        "confirm it too ✓"
+                        "confirm it too."
                 } else {
                     path + " save sent, but could not confirm by reading back. " +
                         "Tap \"Read from Muse\" to check."
@@ -4549,7 +5667,10 @@ class MainActivity : Activity() {
         if (::fileLabel.isInitialized) {
             fileLabel.text = "File: none attached. (up to 2 MB)"
         }
-        if (manual) statusView.text = "Judi hui file hat gayi."
+        if (::bossFileLabel.isInitialized) {
+            bossFileLabel.text = "File: none attached. (up to 2 MB)"
+        }
+        if (manual) statusView.text = "Attached file removed."
     }
 
     private fun finalTextForExport(): String {
@@ -4690,6 +5811,10 @@ class MainActivity : Activity() {
             pendingFileB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             fileLabel.text = "File attached: " + pendingFileName +
                 " (" + (bytes.size / 1024) + " KB) — will go with the next order."
+            if (::bossFileLabel.isInitialized) {
+                bossFileLabel.text = "File attached: " + pendingFileName +
+                    " (" + (bytes.size / 1024) + " KB)"
+            }
             statusView.text = "File attached. Now write and send the order."
         } catch (e: Exception) {
             statusView.text = "File could not be read: " +
@@ -4946,9 +6071,17 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val webView = signInWebView
-        if (signInContainer.visibility == View.VISIBLE && webView != null) {
-            if (webView.canGoBack()) webView.goBack() else closeSignIn()
+        if (::apiKeysContainer.isInitialized &&
+            apiKeysContainer.visibility == View.VISIBLE) {
+            closeApiKeys()
+        } else if (::bossContainer.isInitialized &&
+            bossContainer.visibility == View.VISIBLE) {
+            closeBossChat()
+        } else if (signInContainer.visibility == View.VISIBLE &&
+            signInWebView != null) {
+            val webView = signInWebView
+            if (webView != null && webView.canGoBack()) webView.goBack()
+            else closeSignIn()
         } else if (::taskContainer.isInitialized &&
             taskContainer.visibility == View.VISIBLE) {
             closeTaskPage()
@@ -4980,6 +6113,16 @@ class MainActivity : Activity() {
         private const val KEY_TAB = "current_tab"
         private const val KEY_APPROVAL_STATES = "approval_states"
         private const val KEY_APPROVAL_TIME = "approval_time"
+        private const val KEY_GEMINI_PREFIX = "gemini_key_"
+        private const val KEY_GEMINI_STATE_PREFIX = "gemini_key_state_"
+        private const val KEY_GEMINI_LIMIT_PREFIX = "gemini_limit_"
+        private const val KEY_GEMINI_MODEL = "gemini_last_model"
+        private const val KEY_BOSS_CHAT = "boss_chat_v1"
+        private const val KEYSTORE_ALIAS = "muse_team_gemini_keys"
+        private val GEMINI_MODELS = listOf(
+            "gemini-3.8-flash", "gemini-3.6-flash",
+            "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+            "gemini-2.5-flash", "gemini-2.5-flash-lite")
         private const val NOTIF_CHANNEL = "kaam_khabar"
         private const val MAX_FILE_BYTES = 2 * 1024 * 1024
         private const val STATUS_UNKNOWN = "unknown"
@@ -4993,44 +6136,50 @@ class MainActivity : Activity() {
 
 
         private const val GUIDE_TEXT =
+            "BOSS FLOW (5 STEPS)\n" +
+            "1) Tap BOSS at the top of Team and tell the Boss your work " +
+            "(you can attach a file). 2) Boss makes a plan. 3) Tap " +
+            "\"Send plan to workers\". 4) Workers do the work, progress " +
+            "shows in the chat. 5) The final answer comes in the same " +
+            "Boss chat — copy or share it from there. Normal questions " +
+            "get a direct Boss answer, no plan.\n\n" +
+            "API KEYS\n" +
+            "Settings has one API Keys button. Inside are 10 Gemini key " +
+            "slots — add one key from each mail. Get a free key from " +
+            "Google AI Studio (aistudio.google.com). Never send a key in " +
+            "chat. Keys stay only on this phone, locked with the phone " +
+            "keystore, and never go in a backup. The best model runs " +
+            "first; when a limit finishes, the app switches to the next " +
+            "best model and the next ready key by itself.\n\n" +
             "TEAM TAB\n" +
-            "An employee means one Muse account. Tap a card and its page " +
-            "will open. If signed in, an \"Open\" button appears; if not signed in, " +
-            "a big \"Sign in\" appears.\n\n" +
-            "WORK TAB — ORDER\n" +
-            "Write the order, choose type (Chat/Image/Video), tap \"Give order to " +
-            "master\". Master will make a plan, you confirm it, then the final " +
-            "answer will appear at the top. You can also send to one employee or all. " +
-            "Attaching a file is in \"More options\" (up to 2 MB).\n\n" +
-            "WORK TAB — BATCH\n" +
-            "Give many orders in one list, one order per line, up to " +
-            "100. Check the list, choose who they go to, and start. " +
-            "You can pause and stop in between. Failed ones can be run " +
-            "again.\n\n" +
-            "WORK TAB — LIBRARY\n" +
-            "All old work is here. Search, filter by type, star items " +
-            "(starred on top), tap to see the final answer, give a follow-up " +
-            "or run the same work again.\n\n" +
+            "BOSS is at the top. Below are workers — one worker means one " +
+            "Muse account, sign-ins stay separate. Signed-in workers show " +
+            "\"Open\", not signed in shows \"Sign in\". Tap a card for " +
+            "the worker page.\n\n" +
+            "WORK TAB\n" +
+            "Only the work list: running, done and failed work. Tap any " +
+            "work for detail, follow-up or Run again. Batch (many orders " +
+            "in one list, up to 100) and Library (search and filter) are " +
+            "in closed sections. New work starts in Boss chat.\n\n" +
             "APPROVAL TAB\n" +
-            "If any work is waiting for Allow, it shows here. Open the page and " +
-            "tap Allow yourself — the app cannot Allow on its own.\n\n" +
-            "EMPLOYEE PAGE\n" +
-            "Identity section has role, handle (@name) and note. In the Muse " +
-            "profile file section you can read and edit the real Identity/Soul/Memory and Skills. " +
-            "In the Backup section a ZIP backup is created " +
-            "and restored — login/password never goes into the backup. " +
-            "In the Danger section you can pause or remove an employee. " +
-            "A paused employee does not get orders.\n\n" +
-            "IMAGE/VIDEO FILE\n" +
-            "Image/Video orders create a file. The file name will show in the answer; " +
-            "there is no preview in the app, the file is on the employee's Muse " +
-            "page (Open).\n\n" +
-            "NOTIFICATION\n" +
-            "You get a notification when work finishes, fails, pauses or waits for approval. " +
-            "You can turn it off/on in Settings.\n\n" +
+            "If any work is waiting for Allow, it shows here in one list. " +
+            "Open the page and tap Allow yourself — the app cannot Allow " +
+            "on its own.\n\n" +
+            "WORKER PAGE\n" +
+            "Identity section has role, handle (@name) and note. In the " +
+            "Muse profile file section you can read and edit the real " +
+            "Identity/Soul/Memory and Skills. Backup makes a ZIP and " +
+            "restores it — sign-in, password and API keys never go in " +
+            "the backup. In the Danger section you can pause or remove " +
+            "a worker. A paused worker gets no work.\n\n" +
+            "THEME AND UPDATE\n" +
+            "Settings: pick a theme (it changes at once), check for " +
+            "updates, turn notifications on or off in More. You get a " +
+            "notification when work finishes, fails, stops or waits " +
+            "for approval.\n\n" +
             "COUNT\n" +
-            "The today's work count on the employee page is the app's count, not Muse's " +
-            "quota."
+            "The today's work count on the worker page is the app's " +
+            "count, not Muse's quota."
 
         // Desktop ke window.__msg API par chalta hai (gatewayPage.ts),
         // bilkul step-1 jaisa. %ORDER%/%SESSION%/%MODE% app bhar deta hai.

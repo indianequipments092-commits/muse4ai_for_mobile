@@ -1,62 +1,77 @@
-# Muse Team (1.0-clean)
+# Muse Team (1.1-boss)
 
-A mobile app like Muse4AI: many Muse accounts as employees, one
-employee as Master who plans, assigns work, and joins the final answer.
+A mobile app like Muse4AI: a **BOSS (Gemini)** at the top of the Team
+tab, Muse accounts below as workers. Tell the Boss your work in Boss
+chat; the Boss makes a plan, you confirm it, workers do their parts,
+and the final answer comes back in the same Boss chat.
 
-## What is new in 1.0-clean
+## What is new in 1.1-boss
 
-- **Design 4 Clean White** is the default look. **Settings → Theme**
-  lets you pick 1 Black Glass, 3 Royal Gold, 4 Clean White,
-  5 Gradient, 9 Royal Purple, or 10 Future Holo. The choice is saved
-  and the app changes at once.
-- **All app text is English** (tabs: Team / Work / Approval / Settings).
-  The final answer still comes in the language of your order.
-- **No reconnect on every order.** Each employee's hidden gateway page
-  is kept and reused (up to 3), so orders go straight through. A
-  network problem no longer wrongly says "not signed in" — it says
-  "Could not reach Muse. Try again." and retries once by itself.
-  The word "connecting" is gone from the screen.
-- **Tiny top bar** on the employee Muse page: only a small Back
-  button and the name. The full page is for Muse and approval cards.
-- Signed-in employees show **Open**, never Sign in.
-- **Chat with Master** button in Team and Work opens the Master's
-  Muse page so you can chat there directly.
-- Approval list stays in one place; returning from an approval page
-  re-checks only that employee, and approval states are saved.
-- Sign-ins, employees, Master, roles, notes and history survive the
+- **BOSS card at the top of Team** (premium crown icon): status
+  Ready/No key, model name, and how many of the 10 keys are ready.
+  Tap it to open **Boss chat**: write work, attach a file (up to
+  2 MB; the file goes to the Boss and with the plan to workers),
+  Boss replies with a plan, tap **Send plan to workers** or Cancel.
+  Worker progress shows in the chat, then the Boss joins the final
+  answer in the same chat with Copy/Share. Normal questions get a
+  direct Boss answer, no forced plan. Boss chat history is saved.
+  A Stop button stops queued work.
+- **Settings → API Keys**: one big button opens a separate screen
+  with **10 Gemini API key slots** (add one key from each mail).
+  Add/Paste, Edit, Test and Remove per slot; keys show masked with
+  status Ready / Limit finished / Not added. Keys are stored only
+  on the phone, encrypted with the Android Keystore, and never go
+  into logs, chat or backups. Get a free key from Google AI Studio
+  (aistudio.google.com). **Never send a key in chat.**
+- **Auto switch:** the best model runs first
+  (gemini-3.8-flash, then 3.6-flash, 3.5-flash-lite,
+  3.1-flash-lite, then 2.5-flash / 2.5-flash-lite). If a model is
+  missing or its limit finishes (429), the app tries the next best
+  model; if a key's limit finishes, it tries the next ready key.
+  A wrong key is marked and skipped. If everything is finished:
+  "All keys reached today's limit. Try tomorrow or add another key."
+  The chat status shows which model and key number ran — never the key.
+- **Work tab is only the task list** (running/done/failed, tap for
+  detail). The old order buttons are gone; new work starts in Boss
+  chat. Batch and Library live in closed sections.
+- **Premium vector icons everywhere** (Boss crown, tabs, API key,
+  theme, attach, send, back, check, warning, add, open, file) in one
+  style; no emoji or text-symbol icons.
+- Everything from 1.0-clean stays: connect cache/reuse with no
+  "connecting" wording, no wrong signed-out, all-English UI, tiny
+  Back bar, Open (never Sign in) for signed-in workers, design 4
+  Clean White default with theme picker in Settings
+  (1/3/4/5/9/10), approval list in one place with Open to Allow,
+  notifications, worker profile/backup/pause/handle in grouped
+  sections. Sign-ins, employees, theme and history survive the
   update (same data keys and WebView profiles).
 
 ## How to use
 
-1. **Team:** add employees (one Muse account each). Each employee has
-   a separate sign-in; accounts never mix. The first employee uses the
-   phone's default WebView profile, the rest get their own profile.
-   If the phone WebView cannot do multi-profile, the app refuses to
-   add a second employee instead of mixing accounts.
-2. **Master:** open an employee and tap Make Master. Other signed-in
-   employees are workers. Roles and notes can be saved per employee;
-   the note joins every order automatically.
-3. **Work → Order:** write a big order, pick Chat/Image/Video, tap
-   Send to Master. The Master makes a plan; you confirm it, workers
-   do their parts, and the Master joins the final answer on top.
-   You can also send to one employee or to all. Files up to 2 MB can
-   be attached (More options).
-4. **Work → Batch:** one order per line (max 100), check the list,
-   pick who gets them, start. Pause, stop, and retry failed orders.
-5. **Work → Library:** past work with search, type filter, stars,
-   task page, follow-up and Run again.
-6. **Approval:** all employees in one list. Check approvals, then
-   Open page and tap Allow yourself on the employee's Muse page.
+1. **Add a key:** Settings → API Keys → Add/Paste key. A free key
+   comes from Google AI Studio. Never send a key in chat.
+2. **Workers:** Team → Add worker (one Muse account each, separate
+   sign-ins, accounts never mix), then sign them in. Signed-in
+   workers show **Open**; not signed in shows **Sign in**.
+3. **Boss flow (5 steps):** tap BOSS, tell the Boss your work
+   (attach a file if needed), Boss makes a plan, tap
+   **Send plan to workers**, workers do the work, and the final
+   answer comes in the same Boss chat.
+4. **Work:** the task list only — tap any work for detail,
+   follow-up or Run again. Batch (one order per line, max 100) and
+   Library (search/filter/star) are in closed sections.
+5. **Approval:** all workers in one list. Check approvals, then
+   Open page and tap Allow yourself on the worker's Muse page.
    The app cannot tap Allow for you.
-7. **Employee page:** Identity (role/handle/note), real Muse profile
+6. **Worker page:** Identity (role/handle/note), real Muse profile
    files (Identity/Soul/Memory/Skills, read and save with read-back
-   check), backup ZIP export/import (never contains sign-in or
-   password), pause/resume, remove.
-8. **Settings:** theme picker, update check, notifications on/off,
-   guide, clear history.
+   check), backup ZIP export/import (never contains sign-in,
+   password or API keys), pause/resume, remove.
+7. **Settings:** API Keys, theme picker, update check, guide,
+   notifications and clear history in More.
 
 The app never asks for or stores passwords. Sign-in happens only on
-Muse's own page inside the employee's WebView profile.
+Muse's own page inside the worker's WebView profile.
 
 ## Automatic update
 
@@ -80,6 +95,9 @@ Actions bundles `desktop/src/page/gatewayPage.ts` with esbuild into
 in the repo) and runs it in each employee's hidden profile WebView on
 the same robots.txt page. Gateway pages are cached per employee and
 reused between orders.
+
+Boss calls go directly from the phone to the Gemini API
+(generateContent) with the key in a header, never in a URL or log.
 
 Sessions and cookies stay only in the phone's WebView profiles. No
 password, cookie or token goes into code, logs or GitHub. Employee
