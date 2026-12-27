@@ -156,7 +156,7 @@ class MainActivity : Activity() {
         val employeeId: String, val order: String,
         val probeOnly: Boolean, val tag: String = "direct",
         val fileName: String = "", val fileMime: String = "",
-        val fileB64: String = "",
+        val filePath: String = "", val fileSize: Long = 0,
         val profilePath: String = "", val profileContent: String = "",
         var retried: Boolean = false,
         var counted: Boolean = false
@@ -203,8 +203,10 @@ class MainActivity : Activity() {
     private var currentJobCounted = false
     private var pendingFileName = ""
     private var pendingFileMime = ""
-    private var pendingFileSize = 0
+    private var pendingFileSize = 0L
     private var pendingFileB64 = ""
+    private var pendingFilePath = ""
+    private var pendingFileZipList = ""
     private var pendingSaveText = ""
     // Step 5 tab UI
     private var currentTab = "kaam"
@@ -317,8 +319,10 @@ class MainActivity : Activity() {
     private lateinit var detailManagerButton: Button
     private var bossFileName = ""
     private var bossFileMime = ""
-    private var bossFileSize = 0
+    private var bossFileSize = 0L
     private var bossFileB64 = ""
+    private var bossFilePath = ""
+    private var bossFileZipList = ""
     private val bossChat = mutableListOf<Pair<String, String>>()
     private val bossExpandedCards = mutableSetOf<Int>()
     // Boss chats: kai chat, pin/archive/folder ke saath (three-dot menu).
@@ -351,6 +355,14 @@ class MainActivity : Activity() {
     private val activeTokens = HashMap<Int, String>()
     private val activeWebViews = HashMap<String, WebView>()
     private val activeWatchdogs = HashMap<String, Runnable>()
+    // Tukdo wala file upload: har token ka ack haal.
+    private class UploadState {
+        @Volatile var ackFor = -1
+        @Volatile var ackOk = false
+        @Volatile var ackError = ""
+    }
+    private val uploadStates =
+        java.util.concurrent.ConcurrentHashMap<Int, UploadState>()
     private var gatewayBundle: String? = null
     private val resultBlocks = LinkedHashMap<String, String>()
     // Master flow of haalat
@@ -389,6 +401,21 @@ class MainActivity : Activity() {
                 updateBossProgress(emp.name + ": " + message)
                 setBlock(employeeId, emp.name + " — " + message)
             }
+        }
+
+        @JavascriptInterface
+        fun onUploadReady() {
+            if (activeTokens[token] != employeeId) return
+            uploadStates[token] = UploadState()
+            Thread { uploadFileChunks(employeeId, token) }.start()
+        }
+
+        @JavascriptInterface
+        fun onUploadAck(index: Int, ok: Boolean, error: String) {
+            val st = uploadStates[token] ?: return
+            st.ackOk = ok
+            st.ackError = error
+            st.ackFor = index
         }
 
         @JavascriptInterface
@@ -1150,7 +1177,7 @@ class MainActivity : Activity() {
         ))
         val aurOption = collapsible(orderSection, "More options")
         aurOption.addView(label("The selected employee changes from the card in Team."))
-        fileLabel = label("File: none attached. (any type, up to 10 MB)")
+        fileLabel = label("File: none attached. (any type, up to 100 MB)")
         aurOption.addView(fileLabel)
         aurOption.addView(row(
             button("Attach file", iconRes = R.drawable.ic_attach) { pickFile() },
@@ -2598,7 +2625,8 @@ class MainActivity : Activity() {
             probeOnly = false, tag = tag,
             fileName = if (attachFile) pendingFileName else "",
             fileMime = if (attachFile) pendingFileMime else "",
-            fileB64 = if (attachFile) pendingFileB64 else "")
+            filePath = if (attachFile) pendingFilePath else "",
+            fileSize = if (attachFile) pendingFileSize else 0L)
 
     // ---------- BOSS (Gemini) ----------
 
@@ -3162,12 +3190,14 @@ class MainActivity : Activity() {
     private fun geminiCall(prompt: String, fileName: String = "",
                            fileMime: String = "",
                            fileB64: String = "",
+                           fileSize: Long = 0,
+                           zipList: String = "",
                            fastChat: Boolean = false,
                            onPartial: ((String) -> Unit)? = null):
             GeminiResult {
         val parts = JSONArray()
         var fullPrompt = prompt
-        if (fileName.isNotEmpty() && fileB64.isNotEmpty()) {
+        if (fileName.isNotEmpty()) {
             val inlineMime = when {
                 fileMime.startsWith("image/") -> fileMime
                 fileMime == "application/pdf" -> fileMime
@@ -3178,14 +3208,15 @@ class MainActivity : Activity() {
                     "video/webm", "video/x-msvideo") -> fileMime
                 else -> ""
             }
-            if (inlineMime.isNotEmpty()) {
+            if (inlineMime.isNotEmpty() && fileB64.isNotEmpty()) {
                 parts.put(JSONObject().put("inline_data", JSONObject()
                     .put("mime_type", inlineMime).put("data", fileB64)))
                 fullPrompt += "\n\nAttached file: " + fileName +
                     " (sent with this message)."
-            } else if (fileMime.startsWith("text/") ||
+            } else if (fileB64.isNotEmpty() &&
+                (fileMime.startsWith("text/") ||
                 fileMime in setOf("application/json",
-                    "application/xml", "application/javascript")) {
+                    "application/xml", "application/javascript"))) {
                 val text = try {
                     String(Base64.decode(fileB64, Base64.DEFAULT),
                         Charsets.UTF_8).take(100000)
@@ -3199,11 +3230,10 @@ class MainActivity : Activity() {
                 // Zip/doc/binary: Boss khud nahi khol sakta, jhooth
                 // mat bolo. Asal file plan ke baad worker/Manager ko
                 // jayegi; Boss usi hisab se plan banaye.
-                val entries = if (fileName.lowercase()
-                        .endsWith(".zip")) zipEntryNames(fileB64)
-                    else ""
+                val entries = zipList
                 fullPrompt += "\n\nAttached file: " + fileName +
-                    " (" + fileMime + "). You cannot open this file " +
+                    " (" + fileSizeText(fileSize) + ", " + fileMime +
+                    "). You cannot open this file " +
                     "yourself. The real file will go to the workers " +
                     "and Manager with the plan, so make the plan " +
                     "around it and never claim you read it." +
@@ -4305,6 +4335,8 @@ class MainActivity : Activity() {
         bossFileMime = pendingFileMime
         bossFileB64 = pendingFileB64
         bossFileSize = pendingFileSize
+        bossFilePath = pendingFilePath
+        bossFileZipList = pendingFileZipList
         clearPendingFile()
         // Typing dots turant: busy pehle, phir call.
         bossBusy = true
@@ -4324,10 +4356,13 @@ class MainActivity : Activity() {
         val fileName = bossFileName
         val fileMime = bossFileMime
         val fileB64 = bossFileB64
+        val fileSize = bossFileSize
+        val zipList = bossFileZipList
         var streamIndex = -1
         var lastStreamUi = 0L
         val thread = Thread {
             val result = geminiCall(prompt, fileName, fileMime, fileB64,
+                fileSize = fileSize, zipList = zipList,
                 fastChat = fastMode,
                 onPartial = if (!simple) null else { partial0 ->
                     val partial = bossTruthGuard(partial0)
@@ -4690,6 +4725,8 @@ class MainActivity : Activity() {
         pendingFileMime = bossFileMime
         pendingFileB64 = bossFileB64
         pendingFileSize = bossFileSize
+        pendingFilePath = bossFilePath
+        pendingFileZipList = bossFileZipList
         val jobs = plan.mapNotNull { (empId, task) ->
             val emp = employeeById(empId)
             if (emp == null || emp.paused ||
@@ -4807,6 +4844,8 @@ class MainActivity : Activity() {
         pendingFileMime = bossFileMime
         pendingFileB64 = bossFileB64
         pendingFileSize = bossFileSize
+        pendingFilePath = bossFilePath
+        pendingFileZipList = bossFileZipList
         val job = makeJob(mgr, sb.toString(), tag = "manager",
             attachFile = true)
         clearPendingFile()
@@ -5811,7 +5850,29 @@ class MainActivity : Activity() {
         activeWatchdogs.clear()
         watchdog?.let { handler.removeCallbacks(it) }
         watchdog = null
-        for (empId in activeJobs.keys.toList()) evictGateway(empId)
+        // Upload chal raha ho to Muse side ka aadha tukda saaf
+        // karo, phir page band karo. App turant free hai; page
+        // saaf hone ke liye kuch second peeche zinda rehta hai,
+        // naya kaam naye page par chalega.
+        for (empId in activeJobs.keys.toList()) {
+            val wv = activeWebViews[empId]
+            gatewayReady.remove(empId)
+            gatewayCache.remove(empId)
+            if (wv != null) {
+                try {
+                    wv.evaluateJavascript(
+                        "window.__museUploadAbort && " +
+                            "window.__museUploadAbort();", null)
+                } catch (e: Exception) { }
+                handler.postDelayed({
+                    try {
+                        hiddenHolder.removeView(wv)
+                        wv.destroy()
+                    } catch (e: Exception) { }
+                }, 4000)
+            }
+        }
+        uploadStates.clear()
         activeJobs.clear()
         activeWebViews.clear()
         busy = false
@@ -5910,9 +5971,13 @@ class MainActivity : Activity() {
             }
         }
         activeWatchdogs[emp.id] = wd
+        // Badi file tukdo me jane me time legi: size ke hisab se
+        // intezaar, 100 MB par bhi beech me band na ho.
+        val fileWaitMs = if (job.fileSize > 2 * 1024 * 1024)
+            (job.fileSize / (1024 * 1024)) * 20 * 1000L else 0L
         handler.postDelayed(wd,
             if (job.tag.startsWith("profile_")) 45 * 1000L
-            else 4 * 60 * 1000L)
+            else 4 * 60 * 1000L + fileWaitMs)
 
         val cached = gatewayCache[emp.id]
         if (cached != null && emp.id in gatewayReady) {
@@ -5985,6 +6050,109 @@ class MainActivity : Activity() {
         webView.loadUrl(GATEWAY_PAGE)
     }
 
+    // Badi file (2 MB se upar, 100 MB tak) cache se tukdo me
+    // WebView ko do; har tukda Muse workspace me likha jata hai,
+    // ack aane par agla tukda. Progress % aur MB dono dikhte hain.
+    // Stop dabte hi ye thread ruk jata hai.
+    private fun uploadFileChunks(employeeId: String, token: Int) {
+        val emp = employeeById(employeeId) ?: return
+        val job = activeJobs[employeeId] ?: return
+        val state = uploadStates[token] ?: return
+        fun evalJs(js: String) {
+            runOnUiThread {
+                activeWebViews[employeeId]
+                    ?.evaluateJavascript(js, null)
+            }
+        }
+        fun fail(msg: String) {
+            evalJs("window.__museUploadFinish && " +
+                "window.__museUploadFinish(false, " +
+                JSONObject.quote(msg) + ");")
+        }
+        try {
+            val file = java.io.File(job.filePath)
+            if (!file.exists() || file.length() == 0L) {
+                fail("File phone par nahi mili. File phir se " +
+                    "lagao aur try karo.")
+                return
+            }
+            val total = file.length()
+            val chunkBytes = 384 * 1024
+            val pieces = ((total + chunkBytes - 1) / chunkBytes)
+                .toInt()
+            java.io.FileInputStream(file).use { inp ->
+                val buf = ByteArray(chunkBytes)
+                var sent = 0L
+                for (i in 0 until pieces) {
+                    if (stopRequested ||
+                        activeTokens[token] != employeeId) return
+                    var filled = 0
+                    while (filled < chunkBytes) {
+                        val read = inp.read(buf, filled,
+                            chunkBytes - filled)
+                        if (read < 0) break
+                        filled += read
+                    }
+                    if (filled == 0) break
+                    val b64 = Base64.encodeToString(buf, 0, filled,
+                        Base64.NO_WRAP)
+                    state.ackFor = -1
+                    evalJs("window.__museUploadChunk && " +
+                        "window.__museUploadChunk(" + i + ", " +
+                        pieces + ", " + JSONObject.quote(b64) + ");")
+                    val deadline = System.currentTimeMillis() +
+                        120 * 1000L
+                    while (state.ackFor != i) {
+                        if (stopRequested ||
+                            activeTokens[token] != employeeId) return
+                        if (System.currentTimeMillis() > deadline) {
+                            fail("File upload ruk gaya tukde " +
+                                (i + 1) + "/" + pieces +
+                                " par (jawab nahi aaya). File " +
+                                "nahi gayi. Internet check karke " +
+                                "phir try karo.")
+                            return
+                        }
+                        Thread.sleep(200)
+                    }
+                    if (!state.ackOk) {
+                        fail("File upload fail hua tukde " +
+                            (i + 1) + "/" + pieces + " par: " +
+                            state.ackError.ifEmpty { "no reply" } +
+                            ". File nahi gayi. Phir try karo.")
+                        return
+                    }
+                    sent += filled
+                    val pct = (sent * 100 / total).toInt()
+                    val msg = "Uploading file " + pct + "% (" +
+                        fileSizeText(sent) + " / " +
+                        fileSizeText(total) + ")..."
+                    runOnUiThread {
+                        if (activeTokens[token] != employeeId)
+                            return@runOnUiThread
+                        statusView.text = emp.name + ": " + msg
+                        if (::bossStatusLabel.isInitialized)
+                            bossStatusLabel.text =
+                                emp.name + ": " + msg
+                        updateBossProgress(emp.name + ": " + msg)
+                        setBlock(employeeId,
+                            emp.name + " — " + msg)
+                    }
+                }
+            }
+            if (stopRequested ||
+                activeTokens[token] != employeeId) return
+            evalJs("window.__museUploadFinish && " +
+                "window.__museUploadFinish(true, \"\");")
+        } catch (e: Exception) {
+            fail("File upload fail hua: " +
+                (e.message ?: "no reason given") +
+                ". File nahi gayi. Phir try karo.")
+        } finally {
+            uploadStates.remove(token)
+        }
+    }
+
     private fun injectGateway(emp: Employee, job: Job, token: Int,
                               webView: WebView,
                               cached: Boolean = false) {
@@ -6010,13 +6178,24 @@ class MainActivity : Activity() {
             job.probeOnly -> "probe"
             else -> "send"
         }
+        // 2 MB tak file seedha order ke saath, usse badi tukdo me
+        // upload hokar file_ref banegi (100 MB tak).
+        val inlineB64 = if (job.filePath.isNotEmpty() &&
+            job.fileSize in 1..(2L * 1024 * 1024)) {
+            try {
+                Base64.encodeToString(
+                    java.io.File(job.filePath).readBytes(),
+                    Base64.NO_WRAP)
+            } catch (e: Exception) { "" }
+        } else ""
         val script = ORDER_SCRIPT
             .replace("%ORDER%", JSONObject.quote(job.order))
             .replace("%SESSION%", JSONObject.quote(emp.sessionId ?: ""))
             .replace("%MODE%", JSONObject.quote(mode))
             .replace("%FILE_NAME%", JSONObject.quote(job.fileName))
             .replace("%FILE_MIME%", JSONObject.quote(job.fileMime))
-            .replace("%FILE_B64%", JSONObject.quote(job.fileB64))
+            .replace("%FILE_B64%", JSONObject.quote(inlineB64))
+            .replace("%FILE_SIZE%", job.fileSize.toString())
             .replace("%PROFILE_PATH%", JSONObject.quote(job.profilePath))
             .replace("%PROFILE_CONTENT%", JSONObject.quote(job.profileContent))
             .replace("%SKIP_PROBE%",
@@ -7587,7 +7766,7 @@ class MainActivity : Activity() {
 
     // ---------- File jodna / final share-save ----------
 
-    private fun fileSizeText(bytes: Int): String = when {
+    private fun fileSizeText(bytes: Long): String = when {
         bytes >= 1024 * 1024 ->
             String.format(java.util.Locale.US, "%.1f MB",
                 bytes / 1048576.0)
@@ -7597,10 +7776,9 @@ class MainActivity : Activity() {
 
     // Boss zip khud nahi khol sakta: andar ki file list bata do,
     // asal zip worker/Manager ko jayegi.
-    private fun zipEntryNames(b64: String): String = try {
+    private fun zipEntryNames(path: String): String = try {
         val names = mutableListOf<String>()
-        ZipInputStream(java.io.ByteArrayInputStream(
-            Base64.decode(b64, Base64.DEFAULT))).use { zip ->
+        ZipInputStream(java.io.FileInputStream(path)).use { zip ->
             var e = zip.nextEntry
             while (e != null && names.size < 40) {
                 names.add(e.name)
@@ -7628,8 +7806,10 @@ class MainActivity : Activity() {
         pendingFileMime = ""
         pendingFileB64 = ""
         pendingFileSize = 0
+        pendingFilePath = ""
+        pendingFileZipList = ""
         if (::fileLabel.isInitialized) {
-            fileLabel.text = "File: none attached. (any type, up to 10 MB)"
+            fileLabel.text = "File: none attached. (any type, up to 100 MB)"
         }
         refreshBossFileChip()
         if (manual) statusView.text = "Attached file removed."
@@ -7718,14 +7898,27 @@ class MainActivity : Activity() {
     }
 
     private fun readPickedFile(uri: Uri) {
-        try {
-            var name = "file"
-            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) name = cursor.getString(idx) ?: name
-                }
-            }
+        // File phone memory me poori nahi uthti: tukdo me app cache
+        // me copy hoti hai, wahi se tukdo me worker ko jati hai.
+        // Maximum limit 100 MB hai, file tukdo me jati hai.
+        Thread {
+            var cacheFile: java.io.File? = null
+            try {
+                var name = "file"
+                var declaredSize = -1L
+                contentResolver.query(uri, null, null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(
+                                OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) name =
+                                cursor.getString(idx) ?: name
+                            val sIdx = cursor.getColumnIndex(
+                                OpenableColumns.SIZE)
+                            if (sIdx >= 0 && !cursor.isNull(sIdx))
+                                declaredSize = cursor.getLong(sIdx)
+                        }
+                    }
             var mime = contentResolver.getType(uri) ?: ""
             if (mime.isEmpty() || mime == "application/octet-stream") {
                 mime = when (name.substringAfterLast('.', "")
@@ -7769,91 +7962,166 @@ class MainActivity : Activity() {
                         "application/octet-stream" else mime
                 }
             }
-            // Sab type chalega: zip, image, video, audio, pdf, doc.
-            val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                val buffer = ByteArray(MAX_FILE_BYTES + 1)
-                var total = 0
-                while (total < buffer.size) {
-                    val read = input.read(buffer, total, buffer.size - total)
-                    if (read < 0) break
-                    total += read
+            if (declaredSize > MAX_FILE_BYTES) {
+                    val msg = "File is too big (" +
+                        fileSizeText(declaredSize) +
+                        "). Up to 100 MB will go. Make it smaller " +
+                        "or zip it, then attach again."
+                    runOnUiThread {
+                        statusView.text = msg
+                        if (::bossContainer.isInitialized &&
+                            bossContainer.visibility == View.VISIBLE)
+                            appendBossMessage("system", msg)
+                    }
+                    return@Thread
                 }
-                buffer.copyOf(total)
-            } ?: throw Exception("file did not open")
-            if (bytes.size > MAX_FILE_BYTES) {
-                val msg = "File is too big (" +
-                    fileSizeText(bytes.size) +
-                    "). Up to 10 MB will go. Make it smaller or " +
-                    "zip it, then attach again."
-                statusView.text = msg
-                if (::bossContainer.isInitialized &&
-                    bossContainer.visibility == View.VISIBLE)
-                    appendBossMessage("system", msg)
-                return
-            }
-            if (bytes.isEmpty()) {
-                statusView.text = "File is empty. Choose another file."
-                return
-            }
-            // Badi image Muse inline 2 MB tak leta hai: chhoti karke
-            // bhejo taaki fail na ho.
-            var sendBytes = bytes
-            if (mime.startsWith("image/") &&
-                bytes.size > 2 * 1024 * 1024) {
-                try {
-                    val bmp = android.graphics.BitmapFactory
-                        .decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) {
-                        var quality = 85
-                        var out = java.io.ByteArrayOutputStream()
-                        bmp.compress(
-                            android.graphics.Bitmap.CompressFormat.JPEG,
-                            quality, out)
-                        while (out.size() > 2 * 1024 * 1024 &&
-                            quality > 40) {
-                            quality -= 15
-                            out = java.io.ByteArrayOutputStream()
+                val dir = java.io.File(cacheDir, "pending-upload")
+                dir.mkdirs()
+                // Purani cache file saaf (ek din se purani).
+                val cutoff = System.currentTimeMillis() -
+                    24 * 60 * 60 * 1000L
+                dir.listFiles()?.forEach {
+                    if (it.lastModified() < cutoff) it.delete()
+                }
+                cacheFile = java.io.File(dir,
+                    java.util.UUID.randomUUID().toString() + ".bin")
+                var total = 0L
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw Exception("file did not open")
+                input.use { inp ->
+                    java.io.FileOutputStream(cacheFile).use { out ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val read = inp.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_FILE_BYTES) break
+                            out.write(buf, 0, read)
+                        }
+                    }
+                }
+                if (total > MAX_FILE_BYTES) {
+                    cacheFile.delete()
+                    val shown = if (declaredSize > 0) declaredSize
+                        else total
+                    val msg = "File is too big (" +
+                        fileSizeText(shown) +
+                        "). Up to 100 MB will go. Make it smaller " +
+                        "or zip it, then attach again."
+                    runOnUiThread {
+                        statusView.text = msg
+                        if (::bossContainer.isInitialized &&
+                            bossContainer.visibility == View.VISIBLE)
+                            appendBossMessage("system", msg)
+                    }
+                    return@Thread
+                }
+                if (total == 0L) {
+                    cacheFile.delete()
+                    runOnUiThread {
+                        statusView.text =
+                            "File is empty. Choose another file."
+                    }
+                    return@Thread
+                }
+                // Badi image (2-12 MB) chhoti karke bhejo taaki
+                // Muse inline limit par fail na ho. Usse badi
+                // image asal file bankar worker ko jayegi.
+                var sendFile = cacheFile
+                var sendSize = total
+                if (mime.startsWith("image/") &&
+                    total > 2 * 1024 * 1024 &&
+                    total <= 12 * 1024 * 1024) {
+                    try {
+                        val bytes = cacheFile.readBytes()
+                        val bmp = android.graphics.BitmapFactory
+                            .decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            var quality = 85
+                            var out = java.io.ByteArrayOutputStream()
                             bmp.compress(
                                 android.graphics.Bitmap
                                     .CompressFormat.JPEG, quality, out)
+                            while (out.size() > 2 * 1024 * 1024 &&
+                                quality > 40) {
+                                quality -= 15
+                                out = java.io.ByteArrayOutputStream()
+                                bmp.compress(
+                                    android.graphics.Bitmap
+                                        .CompressFormat.JPEG,
+                                    quality, out)
+                            }
+                            if (out.size() in 1..(2 * 1024 * 1024)) {
+                                val small = java.io.File(dir,
+                                    java.util.UUID.randomUUID()
+                                        .toString() + ".jpg")
+                                small.writeBytes(out.toByteArray())
+                                cacheFile.delete()
+                                sendFile = small
+                                sendSize = small.length()
+                                mime = "image/jpeg"
+                                if (!name.lowercase()
+                                        .endsWith(".jpg"))
+                                    name += ".jpg"
+                            }
                         }
-                        if (out.size() in 1..(2 * 1024 * 1024)) {
-                            sendBytes = out.toByteArray()
-                            mime = "image/jpeg"
-                            if (!name.lowercase().endsWith(".jpg"))
-                                name += ".jpg"
-                        }
-                    }
-                } catch (e: Exception) { }
+                    } catch (e: Exception) { }
+                }
+                // Boss ko badi file khud padhne nahi denge (limit
+                // ghutegi): 4 MB tak ki padhne wali file hi Boss ko
+                // jati hai, badi par naam/size/type + zip list.
+                val bossReadable = mime.startsWith("image/") ||
+                    mime.startsWith("text/") || mime in setOf(
+                        "application/pdf", "application/json",
+                        "audio/wav", "audio/mpeg", "audio/ogg",
+                        "audio/aac", "audio/flac", "audio/mp4",
+                        "video/mp4", "video/mpeg",
+                        "video/quicktime", "video/webm")
+                val bossB64 = if (bossReadable &&
+                    sendSize <= 4 * 1024 * 1024) {
+                    Base64.encodeToString(sendFile.readBytes(),
+                        Base64.NO_WRAP)
+                } else ""
+                val zipList = if (name.lowercase().endsWith(".zip"))
+                    zipEntryNames(sendFile.absolutePath) else ""
+                val finalName = name.take(120)
+                val finalMime = mime
+                val finalPath = sendFile.absolutePath
+                runOnUiThread {
+                    pendingFileName = finalName
+                    pendingFileMime = finalMime
+                    pendingFileSize = sendSize
+                    pendingFileB64 = bossB64
+                    pendingFilePath = finalPath
+                    pendingFileZipList = zipList
+                    fileLabel.text = "File attached: " +
+                        pendingFileName + " (" +
+                        fileSizeText(sendSize) +
+                        ") — will go with the next order."
+                    refreshBossFileChip()
+                    statusView.text = if (bossB64.isNotEmpty())
+                        "File attached. Now write and send the order."
+                    else "File attached. Boss will get the name, " +
+                        "size and type" +
+                        if (zipList.isNotEmpty())
+                            " and the list inside the zip" else "" +
+                        " — the real file will go to the worker " +
+                        "and Manager with the plan."
+                    if (bossB64.isEmpty() &&
+                        ::bossContainer.isInitialized &&
+                        bossContainer.visibility == View.VISIBLE)
+                        appendBossMessage("system",
+                            statusView.text.toString())
+                }
+            } catch (e: Exception) {
+                try { cacheFile?.delete() } catch (x: Exception) { }
+                runOnUiThread {
+                    statusView.text = "File could not be read: " +
+                        (e.message ?: "no reason given") +
+                        ". Choose another file."
+                }
             }
-            pendingFileName = name.take(120)
-            pendingFileMime = mime
-            pendingFileSize = sendBytes.size
-            pendingFileB64 = Base64.encodeToString(sendBytes,
-                Base64.NO_WRAP)
-            fileLabel.text = "File attached: " + pendingFileName +
-                " (" + fileSizeText(sendBytes.size) +
-                ") — will go with the next order."
-            refreshBossFileChip()
-            val bossCanRead = mime.startsWith("image/") ||
-                mime.startsWith("text/") || mime in setOf(
-                    "application/pdf", "application/json",
-                    "audio/wav", "audio/mpeg", "audio/ogg",
-                    "audio/aac", "audio/flac", "audio/mp4",
-                    "video/mp4", "video/mpeg", "video/quicktime",
-                    "video/webm")
-            statusView.text = if (bossCanRead)
-                "File attached. Now write and send the order."
-            else "File attached. Boss cannot open this type " +
-                "himself — the real file will go to the worker " +
-                "and Manager with the plan."
-            if (!bossCanRead && ::bossContainer.isInitialized &&
-                bossContainer.visibility == View.VISIBLE)
-                appendBossMessage("system", statusView.text.toString())
-        } catch (e: Exception) {
-            statusView.text = "File could not be read: " +
-                (e.message ?: "no reason given") + ". Choose another file."
-        }
+        }.start()
     }
 
     // ---------- Automatic update ----------
@@ -8172,7 +8440,7 @@ class MainActivity : Activity() {
             "gemini-2.5-flash-lite", "gemini-3.6-flash",
             "gemini-2.5-flash", "gemini-3.8-flash")
         private const val NOTIF_CHANNEL = "kaam_khabar"
-        private const val MAX_FILE_BYTES = 10 * 1024 * 1024
+        private const val MAX_FILE_BYTES = 100L * 1024 * 1024
         private const val STATUS_UNKNOWN = "unknown"
         private const val STATUS_LOGIN_HAI = "login_hai"
         private const val STATUS_LOGIN_NAHI = "login_nahi"
@@ -8266,6 +8534,7 @@ class MainActivity : Activity() {
               var fileName = %FILE_NAME%;
               var fileMime = %FILE_MIME%;
               var fileB64 = %FILE_B64%;
+              var fileSize = %FILE_SIZE%;
               var profilePath = %PROFILE_PATH%;
               var profileContent = %PROFILE_CONTENT%;
               var skipProbe = %SKIP_PROBE%;
@@ -8454,86 +8723,102 @@ class MainActivity : Activity() {
                   var sessionId = givenSession || crypto.randomUUID();
                   try { await window.__msg.subscribe(sessionId); } catch (e) {}
                   var items = [{ type: 'text', text: orderText }];
-                  if (fileB64) {
-                    var pad = fileB64.endsWith('==') ? 2 :
-                      (fileB64.endsWith('=') ? 1 : 0);
-                    var rawBytes = Math.floor(fileB64.length * 3 / 4) - pad;
-                    if (rawBytes > 2 * 1024 * 1024) {
-                      // Badi file tukdo me workspace upload, phir
-                      // file_ref. Ek badi request Muse kaat deta hai.
-                      var uuid = crypto.randomUUID();
-                      var part = 'workspace/user/files/.upload-' +
-                        uuid + '.part';
-                      var safe = (fileName || 'file')
-                        .replace(/[^A-Za-z0-9._-]/g, '_')
-                        .replace(/\.{2,}/g, '_').slice(0, 120) ||
-                        'file';
-                      var finalPath = 'workspace/user/files/' + safe;
-                      var CH = 524288; // b64 chars = 384 KiB raw
-                      var pieces = Math.ceil(fileB64.length / CH);
-                      var upErr = '';
-                      for (var pi = 0; pi < pieces; pi++) {
-                        progress('Uploading file ' +
-                          Math.round((pi + 1) * 100 / pieces) +
-                          '% (' + (pi + 1) + '/' + pieces + ')...');
+                  if (fileSize > 2 * 1024 * 1024) {
+                    // Badi file (100 MB tak): phone app tukde
+                    // bhejta hai, har tukda workspace .part file
+                    // me judta hai, size check, rename, file_ref.
+                    var uuid = crypto.randomUUID();
+                    var part = 'workspace/user/files/.upload-' +
+                      uuid + '.part';
+                    var safe = (fileName || 'file')
+                      .replace(/[^A-Za-z0-9._-]/g, '_')
+                      .replace(/\.{2,}/g, '_').slice(0, 120) ||
+                      'file';
+                    var finalPath = 'workspace/user/files/' + safe;
+                    var upErr = '';
+                    var upDone = new Promise(function (res) {
+                      window.__museUploadFinish = function (ok, err) {
+                        if (!ok && !upErr) upErr = err ||
+                          'File upload fail hua. File nahi gayi. ' +
+                          'Phir try karo.';
+                        res();
+                      };
+                    });
+                    window.__museUploadChunk = async function (
+                        idx, pieces, b64) {
+                      try {
                         var wr2 = await window.__msg.fs('write', {
-                          path: part,
-                          data_base64: fileB64.slice(pi * CH,
-                            (pi + 1) * CH),
-                          overwrite: pi === 0, append: pi !== 0,
-                          create_parent: pi === 0 });
+                          path: part, data_base64: b64,
+                          overwrite: idx === 0,
+                          append: idx !== 0,
+                          create_parent: idx === 0 });
                         if (!wr2 || !wr2.ok) {
-                          upErr = 'File upload failed at part ' +
-                            (pi + 1) + '/' + pieces + ': ' +
-                            ((wr2 && wr2.error) || 'no reply') +
-                            '. File was not sent. Check internet ' +
-                            'and send again.';
-                          break;
+                          AndroidBridge.onUploadAck(idx, false,
+                            (wr2 && wr2.error) || 'no reply');
+                        } else {
+                          AndroidBridge.onUploadAck(idx, true, '');
                         }
+                      } catch (e) {
+                        AndroidBridge.onUploadAck(idx, false,
+                          String((e && e.message) || e));
                       }
-                      if (!upErr) {
-                        var st2 = await window.__msg.fs('stat',
-                          { path: part });
-                        if (!st2 || !st2.ok || st2.size !== rawBytes) {
-                          upErr = 'File upload size mismatch (' +
-                            ((st2 && st2.size) || '?') + '/' +
-                            rawBytes + ' bytes). File was not ' +
-                            'sent. Send again.';
-                        }
+                    };
+                    window.__museUploadAbort = async function () {
+                      upErr = 'Stopped.';
+                      try { await window.__msg.fs('delete',
+                        { path: part, recursive: false }); }
+                      catch (e) {}
+                      if (window.__museUploadFinish)
+                        window.__museUploadFinish(false, 'Stopped.');
+                    };
+                    progress('Uploading file 0%...');
+                    AndroidBridge.onUploadReady();
+                    await upDone;
+                    window.__museUploadChunk = null;
+                    if (!upErr) {
+                      var st2 = await window.__msg.fs('stat',
+                        { path: part });
+                      if (!st2 || !st2.ok ||
+                          st2.size !== fileSize) {
+                        upErr = 'File upload size mismatch (' +
+                          ((st2 && st2.size) || '?') + '/' +
+                          fileSize + ' bytes). File nahi gayi. ' +
+                          'Phir try karo.';
                       }
-                      if (!upErr) {
-                        var rn2 = await window.__msg.fs('rename', {
-                          source: part, destination: finalPath,
-                          create_parent: true, overwrite: true });
-                        if (!rn2 || !rn2.ok) {
-                          upErr = 'File upload could not finish: ' +
-                            ((rn2 && rn2.error) || 'no reply') +
-                            '. File was not sent. Send again.';
-                        }
-                      }
-                      if (upErr) {
-                        try { await window.__msg.fs('delete',
-                          { path: part, recursive: false }); }
-                        catch (e) {}
-                        send({ ok: false, step: 'upload',
-                          message: upErr });
-                        return;
-                      }
-                      progress('File uploaded. Sending order...');
-                      items.push({ type: 'file_ref',
-                        mime_type: fileMime || 'application/octet-stream',
-                        path: finalPath,
-                        filename: fileName || 'file' });
-                    } else {
-                      items.push({
-                        type: fileMime.indexOf('image/') === 0 ?
-                          'image' : 'file',
-                        mime_type: fileMime ||
-                          'application/octet-stream',
-                        data_base64: fileB64,
-                        filename: fileName || 'file'
-                      });
                     }
+                    if (!upErr) {
+                      var rn2 = await window.__msg.fs('rename', {
+                        source: part, destination: finalPath,
+                        create_parent: true, overwrite: true });
+                      if (!rn2 || !rn2.ok) {
+                        upErr = 'File upload pura nahi hua: ' +
+                          ((rn2 && rn2.error) || 'no reply') +
+                          '. File nahi gayi. Phir try karo.';
+                      }
+                    }
+                    if (upErr) {
+                      try { await window.__msg.fs('delete',
+                        { path: part, recursive: false }); }
+                      catch (e) {}
+                      send({ ok: false, step: 'upload',
+                        message: upErr });
+                      return;
+                    }
+                    progress('File uploaded. Sending order...');
+                    items.push({ type: 'file_ref',
+                      mime_type: fileMime ||
+                        'application/octet-stream',
+                      path: finalPath,
+                      filename: fileName || 'file' });
+                  } else if (fileB64) {
+                    items.push({
+                      type: fileMime.indexOf('image/') === 0 ?
+                        'image' : 'file',
+                      mime_type: fileMime ||
+                        'application/octet-stream',
+                      data_base64: fileB64,
+                      filename: fileName || 'file'
+                    });
                   }
                   var sent = await window.__msg.send(
                     sessionId,

@@ -1,6 +1,6 @@
 {
-  "versionCode": 22,
-  "versionName": "1.12-chat",
+  "versionCode": 23,
+  "versionName": "1.13-100mb",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Clean chat: Boss speaks in 2-4 short lines, every worker reply comes in its own card with the worker name on top (long reply opens with Show full reply, copy button on the card), Final comes in its own card with the Manager name, progress stays one small line. Also every file type sends up to 10 MB and signed-in workers show Open, never Sign-in. Sign-ins, employees, keys and chats stay."
+  "note": "File limit is now 100 MB. Big files go in pieces with progress percent and MB shown; Stop stops the upload at once and the half-uploaded part is cleaned. Boss gets name, size, type and the zip list for big files; the real file goes to workers and Manager. Sign-ins, employees, keys and chats stay."
 }

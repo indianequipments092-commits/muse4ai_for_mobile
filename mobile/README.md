@@ -99,7 +99,8 @@ same chat.
 - **BOSS card at the top of Team** (premium crown icon): status
   Ready/No key, model name, and how many of the 10 keys are ready.
   Tap it to open **Boss chat**: write work, attach a file (up to
-  2 MB; the file goes to the Boss and with the plan to workers),
+  100 MB; big files go in pieces with progress, Boss gets name/size/
+  type and the zip list, the real file goes with the plan to workers),
   Boss replies with a plan, tap **Send plan to workers** or Cancel.
   Worker progress shows in the chat, then the Boss joins the final
   answer in the same chat with Copy/Share. Normal questions get a
