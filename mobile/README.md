@@ -1,4 +1,4 @@
-# Muse Team (1.4-boss-fix)
+# Muse Team (1.5-chat)
 
 A mobile app like Muse4AI with three roles:
 
@@ -16,7 +16,24 @@ confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
 
-## What is new in 1.4-boss-fix (includes 1.3)
+## What is new in 1.5-chat
+
+- **Boss chat Style 1 "Claude Cream":** warm cream chat, your message
+  in a small soft bubble on the right, Boss replies as clean text on
+  the left with a crown avatar, balanced top bar (small back icon,
+  crown + BOSS in the middle, small clear icon), one round composer
+  pill with attach and send inside, small stop icon only while work
+  runs, small file chip, typing dots, elegant plan card, worker and
+  Manager progress as a small checklist, errors as a small inline
+  note (never a big bubble), final answer with copy/share icons.
+  Dark theme keeps the same chat in deep warm colours.
+- **Limit fix:** a Gemini 429 is no longer treated as a full-day
+  limit unless Gemini itself says per-day; per-minute limits switch
+  to the next best model/key and can work again shortly. Old wrong
+  limit/wrong-key marks from earlier versions are cleared once
+  (keys themselves stay). The exact Gemini reason shows in chat.
+
+## What was new in 1.4-boss-fix (includes 1.3)
 
 - **Boss chat fix:** Gemini request format fixed for the new
   models, exact Gemini error shows in chat (never silent),

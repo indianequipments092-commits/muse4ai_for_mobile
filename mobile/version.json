@@ -1,6 +1,6 @@
 {
-  "versionCode": 14,
-  "versionName": "1.4-boss-fix",
+  "versionCode": 15,
+  "versionName": "1.5-chat",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss chat fix: Gemini request fixed for new models, exact error now shows in chat, Boss is typing shows while waiting, hi gets a direct reply. UI matches the Boss design, earlier Minimal look, theme only Light or Dark. Sign-ins, employees, keys and history stay."
+  "note": "Boss chat is now Style 1 Claude Cream: warm cream chat, small user bubble, clean Boss text with crown, balanced top bar, one round composer with attach and send inside, small stop icon, typing dots, elegant plan card and progress checklist. Limit fix: a per-minute Gemini limit is no longer treated as a full-day limit, old wrong limit marks are cleared once, and the exact Gemini reason shows in chat. Sign-ins, employees, keys and history stay."
 }

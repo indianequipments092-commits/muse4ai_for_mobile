@@ -289,6 +289,9 @@ class MainActivity : Activity() {
     private lateinit var apiKeysList: LinearLayout
     private lateinit var apiKeysSummary: TextView
     private var bossBusy = false
+    private var bossTypingDots = 1
+    private var bossTypingActive = false
+    private var bossTypingView: TextView? = null
     private var bossStopRequested = false
     private var bossPendingPlan: List<Pair<String, String>>? = null
     private var bossOrder = ""
@@ -373,6 +376,7 @@ class MainActivity : Activity() {
         loadTasks()
         loadApprovalStates()
         loadBossChat()
+        migrateGeminiMarksOnce()
         currentTab = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getString(KEY_TAB, "kaam") ?: "kaam"
         createNotificationChannel()
@@ -559,6 +563,67 @@ class MainActivity : Activity() {
                 setColor(fill)
             }
             setStroke(dp(strokeDp), stroke)
+        }
+
+    // Boss chat Style 1 "Claude Cream": garam cream, terracotta accent.
+    // Dark me wahi chat gehre garam rang me. Baaki app pehle wala look.
+    private fun chatBg(): Int =
+        if (themeIsLight) Color.rgb(247, 243, 236) else Color.rgb(33, 29, 25)
+    private fun chatCard(): Int =
+        if (themeIsLight) Color.rgb(255, 253, 248) else Color.rgb(46, 42, 38)
+    private fun chatBorder(): Int =
+        if (themeIsLight) Color.rgb(229, 221, 208) else Color.rgb(69, 62, 54)
+    private fun chatInk(): Int =
+        if (themeIsLight) Color.rgb(43, 38, 32) else Color.rgb(242, 238, 230)
+    private fun chatMuted(): Int =
+        if (themeIsLight) Color.rgb(122, 111, 99) else Color.rgb(184, 173, 160)
+    private fun chatAccent(): Int =
+        if (themeIsLight) Color.rgb(193, 95, 60) else Color.rgb(217, 119, 87)
+    private fun chatSoft(): Int =
+        if (themeIsLight) Color.rgb(244, 231, 220) else Color.rgb(66, 48, 39)
+    private fun chatUserBubble(): Int =
+        if (themeIsLight) Color.rgb(239, 233, 222) else Color.rgb(58, 53, 47)
+
+    private fun roundedBackground(fill: Int, stroke: Int,
+                                  radiusDp: Int,
+                                  strokeDp: Int = 1): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            setStroke(dp(strokeDp), stroke)
+        }
+
+    // Chhota gol icon button (back / clear / attach / send / stop).
+    private fun bossIconButton(iconRes: Int, desc: String, tint: Int,
+                               fill: Int, stroke: Int,
+                               onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = ""
+            isAllCaps = false
+            minHeight = dp(40)
+            minimumHeight = dp(40)
+            minWidth = dp(40)
+            minimumWidth = dp(40)
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
+            contentDescription = desc
+            background = roundedBackground(fill, stroke, 20)
+            stateListAnimator = null
+            elevation = 0f
+            setCompoundDrawables(icon(iconRes, tint, 20), null, null, null)
+            compoundDrawablePadding = 0
+            setOnClickListener { onClick() }
+        }
+
+    // Crown avatar: naram gol ghare me crown.
+    private fun bossAvatar(sizeDp: Int = 30): FrameLayout =
+        FrameLayout(this).apply {
+            background = roundedBackground(chatSoft(), chatSoft(), sizeDp / 2)
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(icon(R.drawable.ic_crown, chatAccent(), 17))
+            }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
 
     private fun sectionTitle(text: String): TextView =
@@ -1541,52 +1606,49 @@ class MainActivity : Activity() {
         root.addView(signInContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // ---- BOSS chat screen ----
+        // ---- BOSS chat screen: Style 1 Claude Cream ----
         bossContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(12))
-            setBackgroundColor(colBg)
+            setBackgroundColor(chatBg())
             visibility = View.GONE
         }
+        // Balanced top bar: chhota back | beech crown + BOSS | chhota clear
         val bossBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(2))
         }
-        val bossBack = button("Back", track = false, primary = true,
-            iconRes = R.drawable.ic_back) { closeBossChat() }
-        bossBack.minHeight = dp(44)
-        bossBack.textSize = 15f
-        bossBar.addView(bossBack, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val bossBarIcon = ImageView(this).apply {
-            setImageDrawable(icon(R.drawable.ic_crown, colAccent, 24))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                leftMargin = dp(10)
-            }
+        bossBar.addView(bossIconButton(R.drawable.ic_back, "Back",
+            chatInk(), Color.TRANSPARENT, Color.TRANSPARENT) {
+            closeBossChat()
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val bossTitleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
         }
-        bossBar.addView(bossBarIcon)
-        bossBar.addView(label("BOSS", 19f, colInk).apply {
+        bossTitleRow.addView(ImageView(this).apply {
+            setImageDrawable(icon(R.drawable.ic_crown, chatAccent(), 22))
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+        })
+        bossTitleRow.addView(label("BOSS", 18f, chatInk()).apply {
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(6), 0, 0, 0)
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        val bossClear = button("Clear", track = false,
-            iconRes = R.drawable.ic_trash) { confirmClearBossChat() }
-        bossClear.minHeight = dp(44)
-        bossClear.textSize = 14f
-        bossBar.addView(bossClear, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bossBar.addView(bossTitleRow, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bossBar.addView(bossIconButton(R.drawable.ic_trash, "Clear chat",
+            chatMuted(), Color.TRANSPARENT, Color.TRANSPARENT) {
+            confirmClearBossChat()
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
         bossContainer.addView(bossBar)
-        bossStatusLabel = label("").apply {
-            setCompoundDrawables(icon(R.drawable.ic_chat, colMuted, 16),
-                null, null, null)
-            compoundDrawablePadding = dp(6)
+        bossStatusLabel = label("", 12.5f, chatMuted()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), 0, dp(18), dp(4))
         }
         bossContainer.addView(bossStatusLabel)
         bossMessages = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(10))
+            setPadding(dp(18), dp(10), dp(18), dp(14))
         }
         bossScroll = ScrollView(this).apply {
             isFillViewport = true
@@ -1598,45 +1660,63 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         bossActionContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), 0, dp(18), dp(4))
         }
         bossContainer.addView(bossActionContainer)
-        bossFileLabel = label("File: none attached. (up to 2 MB)").apply {
-            setCompoundDrawables(icon(R.drawable.ic_file, colMuted, 16),
+        // File chip: sirf file lagi ho tab dikhe, chhota sa.
+        bossFileLabel = label("", 13f, chatInk()).apply {
+            setCompoundDrawables(icon(R.drawable.ic_file, chatAccent(), 15),
                 null, null, null)
             compoundDrawablePadding = dp(6)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = roundedBackground(chatCard(), chatBorder(), 999)
+            visibility = View.GONE
         }
-        bossContainer.addView(bossFileLabel)
-        val bossInputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-        }
-        val bossAttach = button("", track = false,
-            iconRes = R.drawable.ic_attach) { pickFile() }
-        bossAttach.minHeight = dp(56)
-        bossAttach.contentDescription = "Attach file"
-        bossInputRow.addView(bossAttach, LinearLayout.LayoutParams(
-            dp(58), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6); bottomMargin = dp(6)
-        })
-        bossInput = input("Tell the BOSS your work...", minL = 1)
-        bossInput.maxLines = 5
-        bossInputRow.addView(bossInput, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = dp(8); topMargin = dp(6); bottomMargin = dp(6)
-        })
-        bossSendButton = button("Send", track = false, primary = true,
-            iconRes = R.drawable.ic_send) { sendBossMessage() }
-        bossSendButton.minHeight = dp(56)
-        bossInputRow.addView(bossSendButton, LinearLayout.LayoutParams(
+        bossContainer.addView(bossFileLabel, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(8); topMargin = dp(6); bottomMargin = dp(6)
+            leftMargin = dp(18); bottomMargin = dp(8)
         })
-        bossContainer.addView(bossInputRow)
-        bossStopButton = button("Stop", track = false,
-            iconRes = R.drawable.ic_stop) { bossStop() }
+        // Ek gol pill composer: attach + likhne ki jagah + stop/send andar.
+        val bossComposer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = roundedBackground(chatCard(), chatBorder(), 28)
+        }
+        bossComposer.addView(bossIconButton(R.drawable.ic_attach,
+            "Attach file", chatMuted(), Color.TRANSPARENT,
+            Color.TRANSPARENT) { pickFile() },
+            LinearLayout.LayoutParams(dp(40), dp(40)))
+        bossInput = EditText(this).apply {
+            hint = "Tell the BOSS your work..."
+            maxLines = 5
+            textSize = 16f
+            setTextColor(chatInk())
+            setHintTextColor(chatMuted())
+            setLineSpacing(0f, 1.3f)
+            setPadding(dp(6), dp(9), dp(6), dp(9))
+            background = null
+        }
+        bossComposer.addView(bossInput, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bossStopButton = bossIconButton(R.drawable.ic_stop, "Stop",
+            chatAccent(), chatSoft(), chatSoft()) { bossStop() }
         bossStopButton.visibility = View.GONE
-        bossContainer.addView(row(bossStopButton))
+        bossComposer.addView(bossStopButton,
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                rightMargin = dp(6)
+            })
+        bossSendButton = bossIconButton(R.drawable.ic_send, "Send",
+            Color.WHITE, chatAccent(), chatAccent()) { sendBossMessage() }
+        bossComposer.addView(bossSendButton,
+            LinearLayout.LayoutParams(dp(40), dp(40)))
+        bossContainer.addView(bossComposer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(14); rightMargin = dp(14)
+            topMargin = dp(2); bottomMargin = dp(12)
+        })
         root.addView(bossContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -2512,6 +2592,60 @@ class MainActivity : Activity() {
             KEY_GEMINI_LIMIT_PREFIX + slot + "_" + model, "") == today
     }
 
+    // Ek baar purane galat nishan saaf karo: pehle har 429 ko poore
+    // din ka limit maan liya jata tha, aur 403 par key "wrong" ho jati
+    // thi. Key khud bachi rehti hai, sirf nishan hat-te hain.
+    private fun migrateGeminiMarksOnce() {
+        val prefs = bossPrefs()
+        if (prefs.getBoolean("gemini_marks_fix_v15", false)) return
+        val edit = prefs.edit()
+        for (key in prefs.all.keys) {
+            if (key.startsWith(KEY_GEMINI_LIMIT_PREFIX) ||
+                key.startsWith(KEY_GEMINI_STATE_PREFIX)) {
+                edit.remove(key)
+            }
+        }
+        edit.putBoolean("gemini_marks_fix_v15", true).apply()
+    }
+
+    // Koi key + model asal me chal sakta hai ya nahi.
+    private fun geminiUsable(): Boolean {
+        for (slot in 1..10) {
+            if (geminiSlotState(slot) != "ready") continue
+            for (model in GEMINI_MODELS) {
+                if (!geminiLimitedToday(slot, model)) return true
+            }
+        }
+        return false
+    }
+
+    private fun geminiNoUsableMessage(): String = when {
+        geminiAddedCount() == 0 ->
+            "No Gemini API key yet. Add a key from Google AI Studio first."
+        geminiReadyCount() == 0 ->
+            "The saved key looks wrong. Open Settings, API Keys, " +
+                "tap Test, or paste the key again."
+        else ->
+            "Every saved key hit its daily limit on every model. " +
+                "Add another key, or try tomorrow."
+    }
+
+    // 429 hamesha din ka limit nahi hota: minute wala limit bhi 429
+    // deta hai. Sirf jab Gemini khud per-day bole tab din ka mano.
+    private fun geminiIsDailyLimit(err: String): Boolean {
+        val e = err.lowercase()
+        return e.contains("perday") || e.contains("per day") ||
+            e.contains("daily") || e.contains("requestsperday")
+    }
+
+    private fun geminiKeyLooksWrong(err: String): Boolean {
+        val e = err.lowercase()
+        return e.contains("api key not valid") ||
+            e.contains("api_key_invalid") ||
+            e.contains("invalid api key") ||
+            e.contains("api key expired")
+    }
+
     private fun openApiKeys() {
         refreshApiKeys()
         apiKeysContainer.visibility = View.VISIBLE
@@ -2673,12 +2807,16 @@ class MainActivity : Activity() {
                         statusView.text = "Key " + slot + " is ready."
                     }
                     result.first == 429 -> {
-                        for (model in GEMINI_MODELS) markGeminiLimit(slot, model)
+                        // Sirf test par 429 aaya: din ka nishan mat lagao,
+                        // minute wala limit bhi ho sakta hai.
                         statusView.text = "Key " + slot +
-                            " limit finished for today."
+                            " hit a limit just now. Exact reason: " +
+                            geminiErrorText(result.second)
                     }
-                    result.first == 400 || result.first == 401 ||
-                        result.first == 403 -> {
+                    result.first == 401 ||
+                        ((result.first == 400 || result.first == 403) &&
+                            geminiKeyLooksWrong(
+                                geminiErrorText(result.second))) -> {
                         markGeminiWrong(slot)
                         statusView.text = "Key " + slot +
                             " looks wrong. Check it in Google AI Studio " +
@@ -2728,7 +2866,9 @@ class MainActivity : Activity() {
         body
     }.take(300)
 
-    // Best model pehle, phir agla best; key limit khatm to dusri key.
+    // Best model pehle, phir agla best; limit par agla model/key.
+    // 429 ko bina saboot din ka limit nahi mante, aur aakhir me exact
+    // wajah Gemini ke shabdon me dikhti hai — generic jhooth nahi.
     private fun geminiCall(prompt: String, fileName: String = "",
                            fileMime: String = "",
                            fileB64: String = ""): GeminiResult {
@@ -2762,10 +2902,14 @@ class MainActivity : Activity() {
             .put("contents", JSONArray().put(
                 JSONObject().put("role", "user").put("parts", parts)))
             .toString()
-        var sawLimit = false
-        var sawWrong = false
+        var attempts = 0
+        var limitHits = 0
+        var dailyLimitHits = 0
+        var preLimited = 0
+        var wrongHits = 0
         var lastError = ""
         var lastCode = 0
+        var lastModel = ""
         var stopAll = false
         val wrongSlots = mutableSetOf<Int>()
         for (model in GEMINI_MODELS) {
@@ -2775,11 +2919,12 @@ class MainActivity : Activity() {
                 if (slot in wrongSlots) continue
                 if (geminiSlotState(slot) != "ready") continue
                 if (geminiLimitedToday(slot, model)) {
-                    sawLimit = true
+                    preLimited++
                     continue
                 }
                 val key = geminiKeyAt(slot)
                 if (key.isEmpty()) continue
+                attempts++
                 val (code, respBody) = geminiHttp(
                     "https://generativelanguage.googleapis.com/v1beta/models/" +
                         model + ":generateContent", key, body)
@@ -2806,66 +2951,82 @@ class MainActivity : Activity() {
                         return GeminiResult(true, text.trim(), model, slot)
                     }
                     lastError = "Boss sent an empty reply."
+                    lastCode = code
+                    lastModel = model
                     continue
                 }
                 val err = geminiErrorText(respBody)
                 lastError = err
                 lastCode = code
+                lastModel = model
                 when {
                     code == 429 -> {
-                        sawLimit = true
-                        markGeminiLimit(slot, model)
+                        limitHits++
+                        if (geminiIsDailyLimit(err)) {
+                            dailyLimitHits++
+                            markGeminiLimit(slot, model)
+                        }
+                        // Minute wala limit: din ka nishan nahi, agla
+                        // model/key try hoga.
                     }
                     code == 404 -> {
-                        // Model nahi mila: agla best model try hoga.
+                        // Model nahi mila: is model par baaki key ghumana
+                        // bekaar hai, seedha agla best model.
+                        break
                     }
-                    code == 400 && (err.contains("API key", true) ||
-                        err.contains("API_KEY", true)) -> {
-                        sawWrong = true
+                    code == 401 ||
+                        ((code == 400 || code == 403) &&
+                            geminiKeyLooksWrong(err)) -> {
+                        wrongHits++
                         wrongSlots.add(slot)
                         markGeminiWrong(slot)
                     }
-                    code == 401 || code == 403 -> {
-                        sawWrong = true
-                        wrongSlots.add(slot)
-                        markGeminiWrong(slot)
+                    code == 403 -> {
+                        // Model ki permission dikkat ho sakti hai, key
+                        // galat pakka nahi: agla model try karo.
+                        break
                     }
                     code == 400 -> {
-                        // Request galat hai: har model/key par wahi galti
-                        // aayegi, isliye exact wajah turant dikhao.
                         stopAll = true
                     }
                     code == -1 -> {
-                        // Internet nahi: ghumane se kuch nahi hoga.
                         stopAll = true
                     }
-                    else -> {
-                        // Server dikkat: agla model try karo.
-                        break
-                    }
+                    else -> break
                 }
             }
         }
+        val exact = if (lastError.isNotEmpty())
+            "\nExact reason from Gemini (" + lastModel +
+                ", status " + lastCode + "): " + lastError else ""
         return when {
-            geminiReadyCount() == 0 && sawLimit -> GeminiResult(false,
+            attempts == 0 && preLimited > 0 -> GeminiResult(false,
                 errorKind = "limit",
-                errorMsg = "All keys reached today's limit. " +
-                    "Try tomorrow or add another key.")
-            sawLimit && lastError.isNotEmpty() -> GeminiResult(false,
+                errorMsg = "Every saved key hit its daily limit on " +
+                    "every model. Add another key, or try tomorrow.")
+            attempts > 0 && limitHits == attempts &&
+                dailyLimitHits == attempts -> GeminiResult(false,
                 errorKind = "limit",
-                errorMsg = "All keys reached today's limit. " +
-                    "Try tomorrow or add another key.")
-            sawWrong -> GeminiResult(false, errorKind = "wrong",
+                errorMsg = "All keys reached today's daily limit on " +
+                    "every model. Add another key, or try tomorrow." +
+                    exact)
+            attempts > 0 && limitHits == attempts -> GeminiResult(false,
+                errorKind = "limit",
+                errorMsg = "Gemini limit hit on every model and key " +
+                    "just now. This may be a per-minute limit — wait " +
+                    "a little and try again, or add another key." + exact)
+            wrongHits > 0 && limitHits == 0 && lastCode != 400 &&
+                lastCode != -1 -> GeminiResult(false,
+                errorKind = "wrong",
                 errorMsg = "The saved key looks wrong. Open Settings, " +
-                    "API Keys, and check the key.")
+                    "API Keys, tap Test, or paste the key again." + exact)
             else -> GeminiResult(false, errorKind = "fail",
                 errorMsg = "Boss could not reply" +
-                    (if (lastCode != 0) " (status " + lastCode + ")" else "") +
-                    ". " +
+                    (if (lastCode != 0) " (status " + lastCode + ")"
+                    else "") + ". " +
                     (if (lastCode == -1)
                         "Check internet and try again."
-                    else "Exact reason from Gemini:") +
-                    if (lastError.isNotEmpty()) "\n" + lastError else "")
+                    else "Try again.") + exact)
         }
     }
 
@@ -2904,58 +3065,195 @@ class MainActivity : Activity() {
         renderBossChat()
     }
 
+    // Style 1 Claude Cream chat: user chhota bubble right, Boss saaf
+    // text left crown avatar ke saath, plan/final elegant card,
+    // progress chhoti checklist, galti chhota inline note.
     private fun renderBossChat() {
         if (!::bossMessages.isInitialized) return
         bossMessages.removeAllViews()
         if (bossChat.isEmpty()) {
-            bossMessages.addView(label(
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(10), dp(56), dp(10), dp(10))
+            }
+            empty.addView(bossAvatar(46))
+            empty.addView(label("How can I help?", 24f, chatInk()).apply {
+                setTypeface(Typeface.SERIF, Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, dp(4))
+            })
+            empty.addView(label(
                 "Tell the BOSS your work. Example: \"Give T2 a script " +
-                    "for a cartoon short\" or give one big order and the " +
-                    "Boss will split it among workers.", 16f, colInk))
+                    "for a cartoon short\" — or give one big order and " +
+                    "the Boss will split it among workers.",
+                14.5f, chatMuted()).apply {
+                gravity = Gravity.CENTER
+            })
+            bossMessages.addView(empty)
         }
         for ((role, text) in bossChat) {
-            val bubble = TextView(this).apply {
-                this.text = text
-                textSize = 16f
-                setTextColor(colInk)
-                setLineSpacing(0f, 1.35f)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                setTextIsSelectable(true)
-                background = cardBackground(
-                    when (role) {
-                        "user" -> colAccentSoft
-                        "system" -> colBg
-                        else -> colCard
-                    },
-                    if (role == "final") colAccent else colBorder,
-                    if (role == "final") 2 else 1)
-                if (role == "system") {
-                    setTextColor(colMuted)
-                    textSize = 14f
-                    gravity = Gravity.CENTER
+            when (role) {
+                "user" -> {
+                    val bubble = TextView(this).apply {
+                        this.text = text
+                        textSize = 15.5f
+                        setTextColor(chatInk())
+                        setLineSpacing(0f, 1.35f)
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        setTextIsSelectable(true)
+                        maxWidth =
+                            (resources.displayMetrics.widthPixels * 0.78).toInt()
+                        background = roundedBackground(
+                            chatUserBubble(), chatUserBubble(), 18)
+                    }
+                    bossMessages.addView(bubble, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(14)
+                        gravity = Gravity.END
+                    })
+                }
+                "system" -> {
+                    // Progress checklist line: chhota check + halka text.
+                    val done = text.contains("finished") ||
+                        text.contains("confirmed") ||
+                        text.contains("ready") || text.contains("sent")
+                    val line = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(40), dp(3), dp(6), dp(3))
+                    }
+                    line.addView(ImageView(this).apply {
+                        setImageDrawable(icon(
+                            if (text.contains("could not") ||
+                                text.contains("Stopped"))
+                                R.drawable.ic_warning else R.drawable.ic_check,
+                            if (done) chatAccent() else chatMuted(), 14))
+                        layoutParams =
+                            LinearLayout.LayoutParams(dp(18), dp(18))
+                    })
+                    line.addView(label(text, 13.5f, chatMuted()).apply {
+                        setPadding(dp(6), 0, 0, 0)
+                    }, LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    bossMessages.addView(line, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    })
+                }
+                "error" -> {
+                    // Galti: bada bubble nahi, chhota inline note.
+                    val line = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(dp(40), dp(4), dp(6), dp(4))
+                    }
+                    line.addView(ImageView(this).apply {
+                        setImageDrawable(icon(R.drawable.ic_warning,
+                            chatAccent(), 15))
+                        layoutParams =
+                            LinearLayout.LayoutParams(dp(19), dp(19)).apply {
+                                topMargin = dp(2)
+                            }
+                    })
+                    line.addView(label(text, 13.5f, chatMuted()).apply {
+                        setPadding(dp(6), 0, 0, 0)
+                        setTextIsSelectable(true)
+                    }, LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    bossMessages.addView(line, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    })
+                }
+                else -> {
+                    // boss / plan / final: avatar + saaf text ya card.
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                    }
+                    rowView.addView(bossAvatar(30))
+                    val column = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(2), 0, 0)
+                    }
+                    val body = TextView(this).apply {
+                        this.text = text
+                        textSize = 15.5f
+                        setTextColor(chatInk())
+                        setLineSpacing(0f, 1.4f)
+                        setTextIsSelectable(true)
+                        if (role == "plan" || role == "final") {
+                            setPadding(dp(14), dp(12), dp(14), dp(12))
+                            background = roundedBackground(chatCard(),
+                                if (role == "final") chatAccent()
+                                else chatBorder(), 18,
+                                if (role == "final") 2 else 1)
+                        }
+                    }
+                    column.addView(body)
+                    if (role == "final") {
+                        val copyRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            setPadding(0, dp(6), 0, 0)
+                        }
+                        copyRow.addView(bossIconButton(R.drawable.ic_copy,
+                            "Copy final answer", chatMuted(),
+                            Color.TRANSPARENT, Color.TRANSPARENT) {
+                            copyBossText(text)
+                        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                        copyRow.addView(bossIconButton(R.drawable.ic_share,
+                            "Share final answer", chatMuted(),
+                            Color.TRANSPARENT, Color.TRANSPARENT) {
+                            shareFinal()
+                        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                        column.addView(copyRow)
+                    }
+                    rowView.addView(column, LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    bossMessages.addView(rowView, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(16)
+                    })
                 }
             }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.topMargin = dp(8)
-            lp.gravity = when (role) {
-                "user" -> Gravity.END
-                "system" -> Gravity.CENTER
-                else -> Gravity.START
-            }
-            if (role != "system") {
-                lp.width = (resources.displayMetrics.widthPixels * 0.82).toInt()
-            }
-            bossMessages.addView(bubble, lp)
         }
         bossScroll.post { bossScroll.fullScroll(View.FOCUS_DOWN) }
         refreshBossActions()
     }
 
+    private fun copyBossText(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+            as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Boss final answer", text))
+        bossStatusLabel.text = "Final answer copied."
+    }
+
+    private fun startBossTyping() {
+        if (bossTypingActive) return
+        bossTypingActive = true
+        val tick = object : Runnable {
+            override fun run() {
+                if (!bossBusy) {
+                    bossTypingActive = false
+                    bossTypingView = null
+                    return
+                }
+                bossTypingDots = bossTypingDots % 3 + 1
+                bossTypingView?.text =
+                    "Boss is typing" + ".".repeat(bossTypingDots)
+                handler.postDelayed(this, 450)
+            }
+        }
+        handler.postDelayed(tick, 450)
+    }
+
     private fun refreshBossActions() {
         if (!::bossActionContainer.isInitialized) return
         bossActionContainer.removeAllViews()
+        bossTypingView = null
         if (::bossStopButton.isInitialized) {
             bossStopButton.visibility =
                 if (bossBusy || busy) View.VISIBLE else View.GONE
@@ -2965,25 +3263,32 @@ class MainActivity : Activity() {
             bossSendButton.alpha = if (bossSendButton.isEnabled) 1f else 0.45f
         }
         if (bossBusy) {
-            bossActionContainer.addView(label("Boss is typing...",
-                15f, colMuted).apply {
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-            })
+            val typingRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            typingRow.addView(bossAvatar(30))
+            val typing = label("Boss is typing.", 14.5f, chatMuted()).apply {
+                setPadding(dp(10), 0, 0, 0)
+            }
+            bossTypingView = typing
+            typingRow.addView(typing)
+            bossActionContainer.addView(typingRow)
+            startBossTyping()
             return
         }
-        if (geminiReadyCount() == 0 && bossPendingPlan == null) {
-            bossActionContainer.addView(label(
-                if (geminiAddedCount() == 0) {
-                    "No Gemini API key yet. Add a key first, then the Boss can work."
-                } else {
-                    "All keys reached today's limit. " +
-                        "Try tomorrow or add another key."
-                }, 16f, colInk))
+        if (!geminiUsable() && bossPendingPlan == null) {
+            bossActionContainer.addView(label(geminiNoUsableMessage(),
+                14.5f, chatMuted()).apply {
+                setPadding(dp(40), dp(4), dp(6), dp(4))
+            })
             val addKey = button("Add API Key", track = false, primary = true,
                 iconRes = R.drawable.ic_key) { openApiKeys() }
-            addKey.textSize = 17f
-            addKey.minHeight = dp(58)
+            addKey.textSize = 16f
+            addKey.minHeight = dp(54)
+            addKey.background = roundedBackground(
+                chatAccent(), chatAccent(), 999)
             bossActionContainer.addView(row(addKey))
             return
         }
@@ -2993,49 +3298,59 @@ class MainActivity : Activity() {
                 bossActionContainer.addView(label(
                     "Manager is not ready. Choose a Manager first — " +
                         "the Manager will edit/render and make one final file.",
-                    16f, colInk))
+                    14.5f, chatMuted()).apply {
+                    setPadding(dp(40), dp(4), dp(6), dp(4))
+                })
                 val chooseManager = button("Choose Manager", track = false,
                     primary = true, iconRes = R.drawable.ic_manager) {
                     closeBossChat()
                     showTab("team")
                     statusView.text = "Tap a worker, then tap \"Make Manager\"."
                 }
-                chooseManager.textSize = 17f
-                chooseManager.minHeight = dp(58)
+                chooseManager.textSize = 16f
+                chooseManager.minHeight = dp(54)
+                chooseManager.background = roundedBackground(
+                    chatAccent(), chatAccent(), 999)
                 bossActionContainer.addView(row(chooseManager))
             } else {
                 val sendPlan = button("Send plan to workers", track = false,
                     primary = true, iconRes = R.drawable.ic_send) {
                     confirmBossPlan()
                 }
-                sendPlan.textSize = 17f
-                sendPlan.minHeight = dp(60)
+                sendPlan.textSize = 16f
+                sendPlan.minHeight = dp(54)
+                sendPlan.background = roundedBackground(
+                    chatAccent(), chatAccent(), 999)
                 bossActionContainer.addView(row(sendPlan))
             }
-            bossActionContainer.addView(row(
-                button("Cancel", track = false) { cancelBossPlan() }))
+            val cancel = button("Cancel", track = false) { cancelBossPlan() }
+            cancel.background = roundedBackground(
+                Color.TRANSPARENT, chatBorder(), 999)
+            cancel.setTextColor(chatMuted())
+            bossActionContainer.addView(row(cancel))
             return
-        }
-        if (finalReplyText.isNotBlank() && !bossBusy && !busy) {
-            bossActionContainer.addView(row(
-                button("Copy final", track = false,
-                    iconRes = R.drawable.ic_copy) { copyFinal() },
-                button("Share final", track = false,
-                    iconRes = R.drawable.ic_share) { shareFinal() }
-            ))
         }
     }
 
     private fun openBossChat() {
         renderBossChat()
         bossStatusLabel.text = when {
-            geminiReadyCount() > 0 ->
+            geminiUsable() ->
                 "Gemini Boss ready · " + geminiReadyCount() + " of 10 keys ready"
-            geminiAddedCount() > 0 ->
-                "All keys reached today's limit. Try tomorrow or add another key."
-            else -> "No key yet — add a Gemini API key to start."
+            else -> geminiNoUsableMessage()
         }
+        refreshBossFileChip()
         bossContainer.visibility = View.VISIBLE
+    }
+
+    private fun refreshBossFileChip() {
+        if (!::bossFileLabel.isInitialized) return
+        if (pendingFileName.isEmpty()) {
+            bossFileLabel.visibility = View.GONE
+        } else {
+            bossFileLabel.text = pendingFileName
+            bossFileLabel.visibility = View.VISIBLE
+        }
     }
 
     private fun closeBossChat() {
@@ -3075,15 +3390,9 @@ class MainActivity : Activity() {
             bossStatusLabel.text = "Work is running. Let it finish first."
             return
         }
-        if (geminiReadyCount() == 0) {
-            appendBossMessage("boss",
-                if (geminiAddedCount() == 0) {
-                    "I need a Gemini API key first. Tap \"Add API Key\" below, " +
-                        "add a key from Google AI Studio, then tell me the work again."
-                } else {
-                    "All keys reached today's limit. " +
-                        "Try tomorrow or add another key."
-                })
+        if (!geminiUsable()) {
+            appendBossMessage("error", geminiNoUsableMessage() +
+                " Tap \"Add API Key\" below, then tell me the work again.")
             refreshBossActions()
             return
         }
@@ -3122,8 +3431,8 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 if (!result.ok) {
-                    bossStatusLabel.text = result.errorMsg
-                    appendBossMessage("boss", result.errorMsg)
+                    bossStatusLabel.text = "Boss could not reply."
+                    appendBossMessage("error", result.errorMsg)
                     notifyUser("Boss could not reply", result.errorMsg)
                     refreshBossActions()
                     return@runOnUiThread
@@ -6038,9 +6347,7 @@ class MainActivity : Activity() {
         if (::fileLabel.isInitialized) {
             fileLabel.text = "File: none attached. (up to 2 MB)"
         }
-        if (::bossFileLabel.isInitialized) {
-            bossFileLabel.text = "File: none attached. (up to 2 MB)"
-        }
+        refreshBossFileChip()
         if (manual) statusView.text = "Attached file removed."
     }
 
@@ -6182,10 +6489,7 @@ class MainActivity : Activity() {
             pendingFileB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             fileLabel.text = "File attached: " + pendingFileName +
                 " (" + (bytes.size / 1024) + " KB) — will go with the next order."
-            if (::bossFileLabel.isInitialized) {
-                bossFileLabel.text = "File attached: " + pendingFileName +
-                    " (" + (bytes.size / 1024) + " KB)"
-            }
+            refreshBossFileChip()
             statusView.text = "File attached. Now write and send the order."
         } catch (e: Exception) {
             statusView.text = "File could not be read: " +
