@@ -1,4 +1,4 @@
-# Muse4AI Mobile (step 3: master wala + employee + automatic update)
+# Muse4AI Mobile (step 4: approval list + history + note + file)
 
 Phone par Muse4AI jaisa app, step by step ban raha hai.
 Step 1 (ek account, test message) phone par pass ho chuka hai.
@@ -65,6 +65,38 @@ Step 2 me employee layer hai:
   hi hai. Master ke liye koi API key ya bahari AI service nahi hai —
   master bhi ek signed-in Muse account hi hai.
 
+## Step 4: Approval list, history, note, file
+
+- **Approval list:** sab employee ek jagah list me dikhte hain.
+  "Approval check karo" har login wale employee ki aakhri chat ka
+  haal check karta hai (choice/approval ruka lagta hai, kaam chal raha
+  hai, ya jawab pura hai). Sach ye hai: gateway se pakka approval
+  card hai ya nahi, ye pata nahi chalta — app jo signal sach me milta
+  hai wahi dikhata hai. Pakka dekhne ke liye employee ke aage
+  "Page kholo, Allow karo" dabao: usi employee ka Muse page uske
+  apne profile me poori screen par khulega, wahi Allow karo, phir
+  "Wapas jao" dabao — list khud dobara check ho jayegi. Allow wala
+  tap hamesha tumhara rahega; master ya koi employee dusre ke liye
+  Allow nahi kar sakta.
+- **Purane kaam (history):** har direct order aur master run phone
+  par save hota hai — time, kis ko gaya, order, status (chal raha /
+  pura / ruka / fail) aur final jawab. List me tap karke purana final
+  jawab dekho aur copy karo. "History saaf karo" confirm ke baad sab
+  hata deta hai. App band karke kholne par history bachi rehti hai.
+- **Employee note (yaad):** employee chuno, note wale dabbe me likho
+  (jese "hamesha Hindi me jawab do"), "Note lagao" dabao. Us employee
+  ko jane wale har order/subtask ke saath note hidayat bankar khud
+  jud jayegi. Note khali karke lagane se note hat jati hai.
+- **File jodna:** "File jodo" se phone se .txt, .md, .csv, .json,
+  .pdf ya image (1 MB tak) chuno — file sach me attachment bankar
+  agle order ke saath jati hai (gateway ka inline file item).
+  Master ko order doge to file master ko jayegi; "Sabko bhejo" par
+  har employee ko jayegi. File ek order ke baad khud hat jati hai.
+- **Final share/save:** "Final share karo" se final jawab share
+  sheet se bhejo, "Final .txt save karo" se phone me .txt file
+  save karo.
+
+
 ## Kaise kaam karta hai
 
 Desktop app Muse se screen padh kar baat nahi karta. Woh
@@ -114,4 +146,3 @@ ke upar install ho jayein aur login na ude.
   desktop ki tarah ye bhi toot sakta hai. Muse ki shartein manna user ki
   zimmedari hai.
 
-<!-- build retry: pichla run GitHub cache service ki dikkat se fail hua tha -->
