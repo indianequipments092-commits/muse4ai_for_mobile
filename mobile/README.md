@@ -1,4 +1,4 @@
-# Muse Team (1.17-saaf-order)
+# Muse Team (1.18-mh-attach)
 
 A mobile app like Muse4AI with three roles:
 
@@ -15,6 +15,18 @@ Workflow: tell the Boss your work in Boss chat, Boss makes a plan
 confirm, workers make raw parts, the Manager makes one final file,
 and the Boss checks it and gives the final answer/account in the
 same chat.
+
+## What is new in 1.18-mh-attach
+
+- **Document attach in every MH Muse account:** the employee
+  Muse page (Sign-in / Open / Approval) now has a working file
+  chooser, so Muse's own + button in the chat opens the phone
+  document picker and the chosen document attaches to that MH's
+  chat. A native **+ Attach** button at the top of every MH page
+  opens the same attach. Cancelling the picker no longer leaves
+  the + button dead, and picker errors show on screen.
+  (Before this, the WebView had no file-chooser handler, so
+  documents could not attach in any MH account.)
 
 ## What is new in 1.16-reliable
 

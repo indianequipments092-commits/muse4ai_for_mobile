@@ -1,6 +1,6 @@
 {
-  "versionCode": 27,
-  "versionName": "1.17-saaf-order",
+  "versionCode": 28,
+  "versionName": "1.18-mh-attach",
   "apkUrl": "https://github.com/indianequipments092-commits/muse4ai_for_mobile/releases/latest/download/app-debug.apk",
-  "note": "Boss order saaf karke bhejega: T1 ko hi bolo to T1 ko sirf Hi jayega, instruction wali line copy nahi hogi. Har tarah ki command samjhega, tooti Hinglish aur galat spelling par atke ga nahi, matlab pakdega. Plan card par asal message dikhega, Edit se badal sakte ho. Samajh na aaye to chhota sawaal poochhega, galat nahi bhejega. Login, keys, chats sab bachega."
+  "note": "Har MH ke Muse account me document attach fix: MH page kholo, upar + Attach button hai, Muse chat ka apna + bhi ab kaam karega — document chuno, chat me lagega, phir message likh kar Send dabao. Pehle kisi bhi MH me document attach hota hi nahi tha. Login, keys, chats sab bachega, update upar hi lagega."
 }

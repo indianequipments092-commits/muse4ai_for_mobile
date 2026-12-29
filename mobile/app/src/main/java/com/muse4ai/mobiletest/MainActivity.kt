@@ -45,6 +45,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -206,6 +207,10 @@ class MainActivity : Activity() {
     private lateinit var signInStatus: TextView
     private lateinit var hiddenHolder: FrameLayout
     private var signInWebView: WebView? = null
+    // MH ke Muse page me + dabane par document picker ka jawab
+    // yahi callback Muse page ko wapas deta hai. Ye na ho to
+    // WebView me file attach kabhi hota hi nahi (1.18 fix).
+    private var webFileCallback: ValueCallback<Array<Uri>>? = null
     private var signInEmployeeId: String? = null
     private var signInApprovalMode = false
     private val approvalStates = LinkedHashMap<String, String>()
@@ -1713,7 +1718,20 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(12), 0, 0, 0)
         }
-        signInBar.addView(signInTitle)
+        signInBar.addView(signInTitle, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // Har MH ke Muse account page par + Attach button: document
+        // isi MH ki chat me lagega. Muse page ka apna + bhi ab
+        // kaam karega (file chooser neeche createWebView me hai).
+        val signInAttachButton = button("Attach",
+            iconRes = R.drawable.ic_add, track = false) {
+            attachInEmployeePage()
+        }
+        signInAttachButton.minHeight = dp(44)
+        signInAttachButton.textSize = 15f
+        signInBar.addView(signInAttachButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT))
         signInContainer.addView(signInBar)
         signInStatus = label("", 13f)
         signInStatus.visibility = View.GONE
@@ -6172,7 +6190,68 @@ class MainActivity : Activity() {
         webView.settings.domStorageEnabled = true
         webView.settings.databaseEnabled = true
         webView.settings.loadsImagesAutomatically = true
-        webView.webChromeClient = WebChromeClient()
+        // 1.18 fix: pehle sirf khaali WebChromeClient tha, isliye
+        // kisi bhi MH ke Muse page me + dabane par document picker
+        // khulta hi nahi tha — file attach hota hi nahi tha.
+        // Ab har MH page (Sign-in / Open / Approval, teeno yahi
+        // createWebView use karte hain) me + dabane par phone ka
+        // document picker khulega aur chuni file Muse chat me
+        // attach hogi. Chhupa gateway page picker nahi kholega.
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: WebChromeClient.FileChooserParams?
+            ): Boolean {
+                if (callback == null) return false
+                if (view == null || view !== signInWebView) {
+                    // Chhupa gateway page: picker mat kholo, lekin
+                    // callback ko jawab zaroor do warna page atke.
+                    callback.onReceiveValue(null)
+                    return true
+                }
+                // Pichla callback bacha ho to use band karke naya lo.
+                webFileCallback?.onReceiveValue(null)
+                webFileCallback = callback
+                val accept = params?.acceptTypes
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() } ?: emptyList()
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    // Muse page ne type diye hon aur woh sahi mime
+                    // hon to picker wahi dikhaye; galat/extension
+                    // wale type par sab document dikhenge.
+                    val mimes = accept.filter { it.contains("/") }
+                    if (mimes.isNotEmpty() &&
+                        mimes.size == accept.size &&
+                        !mimes.contains("*/*")) {
+                        putExtra(Intent.EXTRA_MIME_TYPES,
+                            mimes.toTypedArray())
+                    }
+                    if (params?.mode ==
+                        WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                return try {
+                    signInStatus.visibility = View.VISIBLE
+                    signInStatus.text =
+                        "Choose a document to attach to this chat."
+                    startActivityForResult(intent, REQ_WEB_FILE)
+                    true
+                } catch (e: Exception) {
+                    webFileCallback = null
+                    callback.onReceiveValue(null)
+                    signInStatus.visibility = View.VISIBLE
+                    signInStatus.text = "Document picker did not open: " +
+                        (e.message ?: "no reason given") +
+                        ". Tap + again."
+                    true
+                }
+            }
+        }
         val cookieManager = cookieManagerFor(emp)
         cookieManager.setAcceptCookie(true)
         try {
@@ -6206,6 +6285,47 @@ class MainActivity : Activity() {
     }
 
     // ---------- Sign-in (dikhne wala WebView) ----------
+
+    // Upar wala + Attach button: Muse page ke apne attach ko
+    // dabata hai, phir document picker khulta hai (upar wala
+    // onShowFileChooser) aur file isi MH ki chat me lagti hai.
+    // Page par chat/attach na mile to wajah saaf dikhti hai,
+    // chup-chaap kuch nahi hota.
+    private fun attachInEmployeePage() {
+        val webView = signInWebView
+        if (webView == null) {
+            signInStatus.visibility = View.VISIBLE
+            signInStatus.text = "This Muse page is not open yet. " +
+                "Wait for it to load, then tap + Attach again."
+            return
+        }
+        val js = "(function(){var i=document.querySelector(" +
+            "'input[type=file]');if(i){i.click();return 'input';}" +
+            "var b=document.querySelector(" +
+            "'button[aria-label*=\"ttach\" i]," +
+            "button[aria-label*=\"pload\" i]," +
+            "button[aria-label*=\"dd file\" i]');" +
+            "if(b){b.click();return 'button';}return 'none';})()"
+        try {
+            webView.evaluateJavascript(js) { result ->
+                if (result == null || result.contains("none")) {
+                    signInStatus.visibility = View.VISIBLE
+                    signInStatus.text = "Open a chat in this Muse " +
+                        "account first, then tap + Attach. " +
+                        "Muse's own + button in the chat also works."
+                } else {
+                    signInStatus.visibility = View.VISIBLE
+                    signInStatus.text =
+                        "Choose a document to attach to this chat."
+                }
+            }
+        } catch (e: Exception) {
+            signInStatus.visibility = View.VISIBLE
+            signInStatus.text = "Attach did not open: " +
+                (e.message ?: "no reason given") +
+                ". Use Muse's own + button in the chat."
+        }
+    }
 
     private fun openSignIn() {
         val emp = selected() ?: run {
@@ -6268,6 +6388,10 @@ class MainActivity : Activity() {
         val wasOpen = signInOpenMode
         signInApprovalMode = false
         signInOpenMode = false
+        // Bacha hua document picker callback band karo, warna
+        // Muse page ka + agli baar dead rahega.
+        webFileCallback?.onReceiveValue(null)
+        webFileCallback = null
         flushCookies(emp)
         signInWebView?.let {
             signInContainer.removeView(it)
@@ -8816,6 +8940,39 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        // MH ke Muse page ka document picker: chuni file Muse
+        // chat ko do. Cancel par bhi callback ko jawab do, warna
+        // + button us page par hamesha ke liye dead ho jayega.
+        if (requestCode == REQ_WEB_FILE) {
+            val callback = webFileCallback
+            webFileCallback = null
+            val uris = mutableListOf<Uri>()
+            if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                }
+                if (uris.isEmpty()) data.data?.let { uris.add(it) }
+            }
+            for (picked in uris) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        picked, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: Exception) { }
+            }
+            callback?.onReceiveValue(
+                if (uris.isEmpty()) null else uris.toTypedArray())
+            if (::signInStatus.isInitialized) {
+                signInStatus.visibility = View.VISIBLE
+                signInStatus.text = if (uris.isEmpty())
+                    "No document chosen. Tap + Attach to try again."
+                else "Document attached. Write your message " +
+                    "and tap Send in Muse."
+            }
+            return
+        }
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return
         when (requestCode) {
@@ -9365,6 +9522,7 @@ class MainActivity : Activity() {
         private const val REQ_SAVE_BACKUP = 4104
         private const val REQ_PICK_BACKUP = 4105
         private const val REQ_NOTIF = 4106
+        private const val REQ_WEB_FILE = 4107
         private const val KEY_NOTIF_ON = "notif_on"
         private const val KEY_NOTIF_ASKED = "notif_asked"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
@@ -9451,7 +9609,9 @@ class MainActivity : Activity() {
             "BOSS is at the top. Below are workers — one worker means one " +
             "Muse account, sign-ins stay separate. Signed-in workers show " +
             "\"Open\", not signed in shows \"Sign in\". Tap a card for " +
-            "the worker page.\n\n" +
+            "the worker page. Inside any worker's Muse account, " +
+            "tap + Attach at the top (or Muse's own + in the chat) " +
+            "to attach a document to that worker's chat.\n\n" +
             "WORK TAB\n" +
             "Only the work list: running, done and failed work. Tap any " +
             "work for detail, follow-up or Run again. Batch (many orders " +
